@@ -315,7 +315,7 @@ def test_wide_status_left_wraps_mode_and_layout_as_separate_actions():
         "railmux-mode",
         "railmux-running",
     ]
-    assert "<railmux-sidebar>«</railmux-sidebar>" in value
+    assert "<railmux-sidebar> « </railmux-sidebar>" in value
     assert "<railmux-layout>◧</railmux-layout>" in value
     assert "<railmux-mode>Claude</railmux-mode>" in value
     assert "<railmux-running>" in value
@@ -474,7 +474,7 @@ def test_apply_wide_bar_makes_mode_and_layout_clickable(monkeypatch):
     app._apply_tmux_bar(error=False)
 
     left = _style_calls(run, "status-left")[-1]
-    assert "#[range=user|railmux-sidebar]«#[norange]" in left
+    assert "#[range=user|railmux-sidebar] « #[norange]" in left
     assert "#[range=user|railmux-layout]▣#[norange]" in left
     assert "#[range=user|railmux-mode]Claude#[norange]" in left
 

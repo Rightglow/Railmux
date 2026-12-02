@@ -14,6 +14,11 @@ from railmux.config import default_config_path
 
 
 _HIGHLIGHTS = {
+    "0.5.3": (
+        "Fix Windows status-bar click lease upgrades (v9/v10 to v13), widen the bottom-left «/» target, and keep status clicks live during streaming.",
+        "Forward Options → Notification sound bells cleanly through the native Windows terminal renderer.",
+        "Filter Search > Command Palette mode switches to available or live CLIs.",
+    ),
     "0.5.2": (
         "Press F9 or click «/» at bottom-left to toggle only the sidebar (keeps splits) with auto agent pane headers.",
         "Bottom-left bar shows « · ◫ · Mode and live running status counts; click the counts to jump to Running.",

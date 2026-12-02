@@ -372,24 +372,25 @@ def _tmux_status_left_with_width(
     elif mode_label == "Claude Code":
         mode_label = "Claude"
     sidebar_glyph = "»" if sidebar_hidden else "«"
+    sidebar_label = f" {sidebar_glyph} "
     sidebar_seg = (
-        range_wrapper(tmux_ctl.STATUS_ACTION_SIDEBAR, sidebar_glyph)
-        if range_wrapper is not None else sidebar_glyph
+        range_wrapper(tmux_ctl.STATUS_ACTION_SIDEBAR, sidebar_label)
+        if range_wrapper is not None else sidebar_label
     )
-    visible = 1 + len(sidebar_glyph)  # leading space + glyph
+    visible = len(sidebar_label)  # leading space + glyph + trailing space
     layout = ""
     if layout_indicator:
         indicator = (
             range_wrapper(tmux_ctl.STATUS_ACTION_LAYOUT, layout_indicator)
             if range_wrapper is not None else layout_indicator
         )
-        layout = f" · {indicator}"
+        layout = f"· {indicator} "
         visible += 3 + len(layout_indicator)
     mode = (
         range_wrapper(tmux_ctl.STATUS_ACTION_MODE, mode_label)
         if range_wrapper is not None else mode_label
     )
-    visible += 3 + len(mode_label)
+    visible += 2 + len(mode_label)
     pill = ""
     if width is None or width >= 65:
         pill_markup, pill_vis = _format_running_status_pill(
@@ -402,7 +403,7 @@ def _tmux_status_left_with_width(
             pill = f" · {pill_markup}"
             visible += 3 + pill_vis
     visible += 1  # trailing space
-    return f"#[bg={bg},fg={fg}] {sidebar_seg}{layout} · {mode}{pill} #[default]", visible
+    return f"#[bg={bg},fg={fg}]{sidebar_seg}{layout}· {mode}{pill} #[default]", visible
 
 
 def _tmux_status_left(
@@ -3061,8 +3062,8 @@ class App:
                   and not self._status_navigation_warning_shown):
                 self._status_navigation_warning_shown = True
                 self._set_status(
-                    "Status clicks unavailable; use m for Mode and F8 for "
-                    "Layout.",
+                    "Status clicks unavailable; use m for Mode, F8 for "
+                    "Layout, and F9 for Sidebar.",
                     "warn",
                 )
             self._sync_termux_tap_route()
@@ -11175,8 +11176,15 @@ class App:
                 self._open_quit_confirm,
             ),
         ]
+        usable = set(self._launchable_mode_keys())
+        live = {
+            mode.key
+            for running in getattr(self, "_running", {}).values()
+            if (mode := self._modes().for_tmux_name(running.tmux_name)) is not None
+        }
+        available = usable | live
         for mode in self._modes().modes:
-            if mode.key != self._current_mode_key():
+            if mode.key != self._current_mode_key() and mode.key in available:
                 commands.append(
                     CommandChoice(
                         f"Switch mode: {mode.label}",

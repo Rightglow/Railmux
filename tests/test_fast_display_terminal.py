@@ -876,6 +876,38 @@ def test_compact_status_row_finds_styled_top_or_bottom_bar():
     )
 
 
+def test_railmux_status_row_detects_wide_and_compact_bars_only():
+    screen = ScreenModel().apply(
+        ClientScreenUpdateDecoder().feed(encode_update(_keyframe(width=40, height=4)))[
+            0
+        ],
+        os.terminal_size((40, 4)),
+    )
+    assert screen is not None
+    wide_open = "\x1b[0;38;5;0m « · ◧ · Codex ".encode("utf-8")
+    wide_hidden = "\x1b[0;38;5;0m » · ▣ · Claude ".encode("utf-8")
+    ordinary = b"\x1b[0mplain terminal output line"
+
+    assert (
+        fast_display_client.railmux_status_row(
+            replace(screen, rows=(b"", b"", b"", wide_open))
+        )
+        == 4
+    )
+    assert (
+        fast_display_client.railmux_status_row(
+            replace(screen, rows=(wide_hidden, b"", b"", b""))
+        )
+        == 1
+    )
+    assert (
+        fast_display_client.railmux_status_row(
+            replace(screen, rows=(b"", b"", b"", ordinary))
+        )
+        is None
+    )
+
+
 def test_status_row_click_bypasses_stale_local_pointer_capture():
     view = LocalHistoryView()
     view._local_pointer_capture = True

@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.3.dev1] - 2026-11-26
+
+### Fixed
+
+- Fix shared tmux binding lease loading (`SharedTmuxBindingManager._load`) so
+  upgrading from Railmux 0.5.1 (v9, 4-key status-click backup) or 0.5.2.dev
+  (v10–v12) cleanly migrates to v13 instead of dropping `MouseDown1Control3`
+  (bottom-left `«`/`»` sidebar toggle) and `MouseDown1Control4` (Running status
+  counts) on Windows tmux 3.7b and POSIX tmux 3.4+.
+- Recognize Railmux's wide status bar (`« · ...` / `» · ...`) in
+  `railmux_status_row()` and bypass pane-route stability gating for status-bar
+  clicks in `windows_attach_relay`, so clicking `«`/`»`, layout, mode, or
+  running counts works reliably on Windows Terminal even while an agent pane is
+  actively streaming output.
+- Expand the bottom-left `«`/`»` status-bar click range to include its leading
+  and trailing corner padding cells (`" « "` / `" » "`) for easier corner clicks
+  with identical visual layout.
+- Forward terminal bell (`\x07`) events through `_SemanticTerminalRenderer` on
+  native Windows so **Options → Notification sound: On** actually rings
+  Windows Terminal instead of being swallowed by the in-process VT screen.
+- Filter Search `>` Command Palette `Switch mode:` entries to launchable or
+  live modes so native Windows no longer shows an unavailable `Switch mode:
+  Devin` command.
+
+This release uses SSH display protocol v19, compatible with Railmux 0.5.1 and 0.5.2.
+
 ## [0.5.2] - 2026-11-25
 
 ### Added

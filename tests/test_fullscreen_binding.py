@@ -125,7 +125,7 @@ def test_windows_unavailable_status_clicks_warn_with_keyboard_fallback(
     app._install_tmux_bindings()
 
     app._set_status.assert_called_once_with(
-        "Status clicks unavailable; use m for Mode and F8 for Layout.",
+        "Status clicks unavailable; use m for Mode, F8 for Layout, and F9 for Sidebar.",
         "warn",
     )
 

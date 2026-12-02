@@ -1323,6 +1323,84 @@ def test_semantic_renderer_preserves_split_osc52_clipboard_requests():
     copy.assert_called_once_with(b"test")
 
 
+def test_semantic_renderer_forwards_terminal_bell():
+    output_fd = os.open(os.devnull, os.O_WRONLY)
+    renderer = windows_attach_relay._SemanticTerminalRenderer(output_fd, 30, 4)
+    ring = MagicMock()
+    renderer.surface.ring_bell = ring
+    try:
+        renderer.feed(b"ordinary output")
+        renderer.paint_due(1.0, force=True)
+        assert renderer.writer.wait_idle(1.0)
+        assert ring.call_count == 0
+
+        renderer.feed(b"\x07")
+        assert renderer.next_timeout(5.0, 1.0) == 0.0
+        renderer.paint_due(1.01, force=False)
+        assert renderer.writer.wait_idle(1.0)
+    finally:
+        renderer.close()
+        os.close(output_fd)
+
+    ring.assert_called_once_with()
+
+
+def test_local_proxy_forwards_wide_status_bar_click_while_streaming():
+    from railmux.fast_display_client import AppliedScreen
+    from railmux.fast_display_protocol import TerminalMode
+
+    proxy = windows_attach_relay.LocalPtyClient.__new__(
+        windows_attach_relay.LocalPtyClient
+    )
+    proxy._size = (60, 10)
+    proxy._claude_history_prompt_input = None
+    proxy._claude_history_prompt_mouse_button = None
+    proxy._path_prompt = None
+    proxy._path_prompt_mouse_button = None
+    proxy._selection = windows_attach_relay.LocalTextSelection()
+    proxy._history = windows_attach_relay.LocalHistoryView()
+    proxy._routes = ()
+    proxy._routes_checked_at = 0.0
+    proxy._routes_force_refresh = False
+    proxy._history_worker = None
+    proxy._pending_image_request = None
+    forwarded: list[bytes] = []
+    proxy._write_provider_input = forwarded.append
+    proxy._apply_history_action = lambda action: (
+        forwarded.append(action.forwarded_input) if action.forwarded_input else None
+    )
+    status_line = "\x1b[0;38;5;0m « · ◧ · Codex ".encode("utf-8")
+    screen = AppliedScreen(
+        width=60,
+        height=10,
+        cursor_x=0,
+        cursor_y=0,
+        cursor_visible=True,
+        terminal_modes=TerminalMode.NONE,
+        rows=(b"",) * 9 + (status_line,),
+        changed_rows=(),
+        clear=False,
+    )
+    renderer = MagicMock()
+    renderer.screen = screen
+    renderer.presentation_stable = False
+    renderer.pointer_routing_stable = False
+    renderer.surface.translate_mouse_event.side_effect = (
+        lambda ev, logical_height: ev
+    )
+    proxy._renderer = renderer
+
+    # Status bar click must succeed even while streaming keeps presentation_stable False.
+    status_click = windows_attach_relay.SgrMouseEvent(b"\x1b[<0;2;10M", 0, 2, 10, True)
+    proxy._forward_input_part(status_click)
+    assert forwarded == [b"\x1b[<0;2;10M"]
+
+    # Negative: non-status pane click still fails closed while presentation_stable is False.
+    pane_click = windows_attach_relay.SgrMouseEvent(b"\x1b[<0;2;4M", 0, 2, 4, True)
+    proxy._forward_input_part(pane_click)
+    assert forwarded == [b"\x1b[<0;2;10M"]
+
+
 def test_semantic_renderer_retains_only_latest_clipboard_during_backpressure(
     monkeypatch,
 ):

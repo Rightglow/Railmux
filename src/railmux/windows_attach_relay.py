@@ -42,7 +42,7 @@ from railmux.config import ConfigError, load_config
 from railmux.fast_display_client import (
     ScreenModel,
     TerminalSurface,
-    compact_status_row,
+    railmux_status_row,
     screen_input_may_change_routes,
 )
 from railmux.fast_display_history import (
@@ -272,6 +272,7 @@ class _SemanticTerminalRenderer:
         self._synchronized_since: float | None = None
         self._synchronized_bypassed = False
         self._pending_clipboard: bytes | None = None
+        self._pending_bell = False
         self._pending_status: tuple[str, str] | None = None
         self._screen = None
         # ``ScreenModel`` advances when a frame is queued, but pointer hit
@@ -411,6 +412,8 @@ class _SemanticTerminalRenderer:
 
     def feed(self, payload: bytes) -> None:
         self.producer.feed(payload)
+        if self.producer.screen.consume_bell():
+            self._pending_bell = True
         clipboard = self.producer.drain_clipboard()
         if clipboard:
             # Clipboard ownership is latest-state semantics too. Holding one
@@ -478,6 +481,13 @@ class _SemanticTerminalRenderer:
                 - now
             )
             return max(0.0, min(maximum, remaining))
+        if (
+            self._pending_bell
+            or self._pending_status is not None
+            or self._path_prompt_needs_paint
+            or self._claude_history_prompt_needs_paint
+        ):
+            return 0.0
         if self.producer.dirty:
             if now >= self._next_frame:
                 return 0.0
@@ -486,12 +496,6 @@ class _SemanticTerminalRenderer:
             return max(0.0, min(maximum, self._next_frame - now))
         if self._selection_dirty_rows:
             return max(0.0, min(maximum, self._next_frame - now))
-        if (
-            self._pending_status is not None
-            or self._path_prompt_needs_paint
-            or self._claude_history_prompt_needs_paint
-        ):
-            return 0.0
         return maximum
 
     def paint_due(self, now: float, *, force: bool = False) -> bool:
@@ -499,7 +503,8 @@ class _SemanticTerminalRenderer:
         if not self.writer.idle:
             return False
         local_ui_pending = bool(
-            self._pending_status is not None
+            self._pending_bell
+            or self._pending_status is not None
             or self._path_prompt_needs_paint
             or self._claude_history_prompt_needs_paint
         )
@@ -509,6 +514,9 @@ class _SemanticTerminalRenderer:
             return False
         if self.surface.expire_local_status(now) and self._screen is not None:
             self._selection_dirty_rows.add(self._screen.height - 1)
+        if self._pending_bell:
+            self._pending_bell = False
+            self.surface.ring_bell()
         if self._pending_clipboard is not None:
             clipboard = self._pending_clipboard
             self._pending_clipboard = None
@@ -1589,7 +1597,7 @@ class LocalPtyClient:
 
     def _status_row(self) -> int | None:
         screen = self._renderer.screen
-        return None if screen is None else compact_status_row(screen)
+        return None if screen is None else railmux_status_row(screen)
 
     def _show_open_result(self, result: local_open.OpenResult) -> None:
         if result.copy_data:
@@ -1927,9 +1935,15 @@ class LocalPtyClient:
             part,
             logical_height=logical_height,
         )
-        routing_stable = self._renderer.presentation_stable or (
-            event.wheel_direction != 0
-            and self._renderer.pointer_routing_stable
+        status_row = self._status_row()
+        is_status_row_event = status_row is not None and event.y == status_row
+        routing_stable = (
+            is_status_row_event
+            or self._renderer.presentation_stable
+            or (
+                event.wheel_direction != 0
+                and self._renderer.pointer_routing_stable
+            )
         )
         if not routing_stable:
             if not self._selection.capturing and self._selection.cancel():

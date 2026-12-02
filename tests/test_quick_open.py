@@ -196,6 +196,8 @@ def test_app_quick_open_commands_all_bind_existing_methods():
 
     app = App.__new__(App)
     app._active_mode_key = "devin"
+    app._launchable_mode_keys = lambda: ("claude", "codex", "devin")
+    app._running = {}
     app._settings = MagicMock(notification_sound_policy="off")
     app._settings.set_notification_sound_policy.return_value = True
     app._set_status = MagicMock()
@@ -217,3 +219,10 @@ def test_app_quick_open_commands_all_bind_existing_methods():
         cmd.on_run()
     app._switch_mode.assert_any_call("claude")
     app._switch_mode.assert_any_call("codex")
+
+    # Unavailable modes (e.g. Devin on native Windows) are omitted from > commands.
+    app._active_mode_key = "claude"
+    app._launchable_mode_keys = lambda: ("claude", "codex")
+    win_commands = app._quick_open_commands()
+    assert any(c.name == "Switch mode: Codex" for c in win_commands)
+    assert not any(c.name == "Switch mode: Devin" for c in win_commands)

@@ -14,7 +14,7 @@ from railmux import restart_state, tmux_ctl
 from railmux.atomic_file import atomic_write_text
 
 
-_VERSION = 12
+_VERSION = 13
 _KEYS = ("F8", "F9")
 _STATUS_CLICK_KEYS = (
     "MouseDown1Status",
@@ -93,8 +93,10 @@ class SharedTmuxBindingManager:
             raw = json.loads(self._state_path.read_text(encoding="utf-8"))
         except (OSError, ValueError, json.JSONDecodeError):
             return None
+        version = raw.get("version") if isinstance(raw, dict) else None
         if (not isinstance(raw, dict)
-                or raw.get("version") not in {1, 2, 3, 4, 5, 6, 7, _VERSION}):
+                or type(version) is not int
+                or not 1 <= version <= _VERSION):
             return None
         token = raw.get("token")
         phase = raw.get("phase")
@@ -122,17 +124,16 @@ class SharedTmuxBindingManager:
             and all(value is None or isinstance(value, str)
                     for value in right_click_backup.values())
         )
-        legacy_status_click_valid = (
+        status_click_subset_valid = (
             isinstance(status_click_backup, dict)
-            and set(status_click_backup) == {"MouseDown1Status"}
+            and "MouseDown1Status" in status_click_backup
+            and set(status_click_backup).issubset(_STATUS_CLICK_KEYS)
             and all(value is None or isinstance(value, str)
                     for value in status_click_backup.values())
         )
         status_click_valid = (
-            isinstance(status_click_backup, dict)
+            status_click_subset_valid
             and set(status_click_backup) == set(_STATUS_CLICK_KEYS)
-            and all(value is None or isinstance(value, str)
-                    for value in status_click_backup.values())
         )
         termux_tap_valid = (
             isinstance(termux_tap_backup, dict)
@@ -163,12 +164,9 @@ class SharedTmuxBindingManager:
                          or (not selection_hook_managed
                              and selection_hook_index is not None)))
                 or (raw["version"] >= 5
-                    and ((raw["version"] < 9
-                          and not (
-                              legacy_status_click_valid
-                              or status_click_valid
-                          ))
-                         or (raw["version"] >= 9
+                    and ((raw["version"] < _VERSION
+                          and not status_click_subset_valid)
+                         or (raw["version"] >= _VERSION
                              and not status_click_valid)
                          or not isinstance(status_click_managed, bool)))
                 or (raw["version"] >= 8
@@ -313,7 +311,7 @@ class SharedTmuxBindingManager:
                             or {"MouseDown1Pane": None}
                         )
                         upgraded = True
-                    if state["version"] < 12:
+                    if state["version"] < _VERSION:
                         if state["status_click_managed"]:
                             if set(state["status_click_backup"]) != set(
                                 _STATUS_CLICK_KEYS
@@ -329,11 +327,19 @@ class SharedTmuxBindingManager:
                                 state["status_click_backup"] = (
                                     status_click_backup)
                         else:
-                            state["status_click_backup"] = {
-                                key: None for key in _STATUS_CLICK_KEYS
-                            }
-                        # v9-v12 route Sidebar/Running status clicks cleanly on
-                        # tmux 3.4+ and let Prefix-Tab restore a detached sidebar.
+                            status_click_backup = (
+                                tmux_ctl.prepare_root_status_click_binding()
+                            )
+                            state["status_click_managed"] = (
+                                status_click_backup is not None
+                            )
+                            state["status_click_backup"] = (
+                                status_click_backup
+                                or {key: None for key in _STATUS_CLICK_KEYS}
+                            )
+                        # v9-v13 route Sidebar/Running status clicks cleanly on
+                        # tmux 3.4+ (including Windows 3.7b) and let Prefix-Tab
+                        # restore a detached sidebar.
                         upgraded = True
                     if upgraded:
                         state["version"] = _VERSION

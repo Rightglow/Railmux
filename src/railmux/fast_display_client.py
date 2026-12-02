@@ -388,6 +388,24 @@ def compact_status_row(screen: AppliedScreen) -> int | None:
     return None
 
 
+def railmux_status_row(screen: AppliedScreen) -> int | None:
+    """Return the 1-based Railmux tmux status bar row (compact or wide)."""
+    compact = compact_status_row(screen)
+    if compact is not None:
+        return compact
+    wide_prefixes = (
+        " « · ".encode("utf-8"),
+        " » · ".encode("utf-8"),
+    )
+    for index in dict.fromkeys((0, screen.height - 1)):
+        if not 0 <= index < len(screen.rows):
+            continue
+        plain = _SGR_STYLE_RE.sub(b"", screen.rows[index])
+        if plain.startswith(wide_prefixes):
+            return index + 1
+    return None
+
+
 def termux_prompt_touch_action(
     touch_keyboard: TermuxTouchKeyboard,
     event: SgrMouseEvent,
@@ -3126,7 +3144,7 @@ def run(args: argparse.Namespace) -> int:
                 )
             )
             status_row = (
-                compact_status_row(latest_screen) if latest_screen is not None else None
+                railmux_status_row(latest_screen) if latest_screen is not None else None
             )
             touch_action = termux_prompt_touch_action(
                 touch_keyboard,
