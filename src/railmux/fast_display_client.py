@@ -3169,7 +3169,7 @@ def run(args: argparse.Namespace) -> int:
                 return
             pointer_source = (
                 None
-                if latest_screen is None
+                if latest_screen is None or part.wheel_direction != 0
                 else history.selection_source(
                     part,
                     latest_screen.rows,

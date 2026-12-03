@@ -1401,6 +1401,121 @@ def test_local_proxy_forwards_wide_status_bar_click_while_streaming():
     assert forwarded == [b"\x1b[<0;2;10M"]
 
 
+def test_semantic_renderer_overlay_scroll_uses_paint_overlays_immediately():
+    from railmux.fast_display_protocol import HistorySnapshot
+
+    output_fd = os.open(os.devnull, os.O_WRONLY)
+    renderer = windows_attach_relay._SemanticTerminalRenderer(output_fd, 30, 4)
+    paint_overlays = MagicMock()
+    paint_changed = MagicMock()
+    try:
+        renderer.feed(b"live-screen")
+        renderer.paint_due(1.0, force=True)
+        assert renderer.writer.wait_idle(1.0)
+        renderer.surface.paint_overlays = paint_overlays
+        renderer.surface.paint_changed_rows = paint_changed
+
+        snap = HistorySnapshot(1, "%1", x=0, y=0, width=20, height=2, lines=(b"a", b"b", b"c"))
+        # First activation establishes overlay bounds (restores/paints via changed rows).
+        renderer.set_history_overlays(((snap, (b"b", b"c")),))
+        renderer.paint_due(1.05, force=True)
+        assert renderer.writer.wait_idle(1.0)
+        paint_changed.reset_mock()
+        paint_overlays.reset_mock()
+
+        # Subsequent scroll within the same overlay bounds paints immediately via paint_overlays only.
+        renderer.set_history_overlays(((snap, (b"a", b"b")),))
+        assert renderer.next_timeout(5.0, 1.06) == 0.0
+        assert renderer.paint_due(1.06, force=False) is True
+        assert renderer.writer.wait_idle(1.0)
+        paint_overlays.assert_called_once()
+        paint_changed.assert_not_called()
+
+        # Negative: clearing the overlay restores the underlying live rows via paint_changed_rows.
+        renderer.set_history_overlays(())
+        renderer.paint_due(1.2, force=True)
+        assert renderer.writer.wait_idle(1.0)
+        paint_changed.assert_called_once()
+    finally:
+        renderer.close()
+        os.close(output_fd)
+
+
+def test_local_proxy_batches_forwarded_wheel_and_skips_catchup_for_interactive_scroll():
+    from railmux.fast_display_client import AppliedScreen
+    from railmux.fast_display_protocol import TerminalMode
+
+    proxy = windows_attach_relay.LocalPtyClient.__new__(
+        windows_attach_relay.LocalPtyClient
+    )
+    proxy._size = (120, 40)
+    proxy._claude_history_prompt_input = None
+    proxy._claude_history_prompt_mouse_button = None
+    proxy._path_prompt = None
+    proxy._path_prompt_mouse_button = None
+    proxy._selection = windows_attach_relay.LocalTextSelection()
+    proxy._history = windows_attach_relay.LocalHistoryView()
+    proxy._history._routes_ready = True
+    proxy._routes = ()
+    proxy._routes_checked_at = 0.0
+    proxy._routes_force_refresh = False
+    proxy._history_worker = None
+    proxy._pending_image_request = None
+    proxy._pty_backlog_pending = False
+    proxy._pty_seen_output = True
+    proxy._pty_catchup_active = False
+    proxy._pty_catchup_started = 0.0
+    proxy._last_pty_output = 0.0
+    proxy._pty_burst_started = time.monotonic()
+    proxy._pty_burst_bytes = 0
+    proxy._interactive_scroll_until = 0.0
+    sel_source = MagicMock(side_effect=AssertionError("wheel must not call _selection_source"))
+    proxy._selection_source = sel_source
+    forwarded: list[bytes] = []
+    proxy._write_provider_input = forwarded.append
+    proxy._apply_history_action = lambda action: (
+        forwarded.append(action.forwarded_input) if action.forwarded_input else None
+    )
+    screen = AppliedScreen(
+        width=120,
+        height=40,
+        cursor_x=0,
+        cursor_y=0,
+        cursor_visible=True,
+        terminal_modes=TerminalMode.NONE,
+        rows=(b"",) * 40,
+        changed_rows=(),
+        clear=False,
+    )
+    renderer = MagicMock()
+    renderer.screen = screen
+    renderer.presentation_stable = True
+    renderer.pointer_routing_stable = True
+    renderer.writer.idle = True
+    renderer.surface.translate_mouse_event.side_effect = (
+        lambda ev, logical_height: ev
+    )
+    proxy._renderer = renderer
+
+    # Coalesce 4 same-direction forwarded wheel events in one read down to 1.
+    directions: set[int] = set()
+    for _ in range(4):
+        ev = windows_attach_relay.SgrMouseEvent(b"\x1b[<64;40;10M", 64, 40, 10, True)
+        proxy._forward_input_part(ev, forwarded_wheel_directions=directions)
+    assert forwarded == [b"\x1b[<64;40;10M"]
+    sel_source.assert_not_called()
+
+    # Interactive scroll response (10 KiB redraw) does not trigger catch-up while writer is idle.
+    now = time.monotonic()
+    proxy._observe_pty_output(10_000, now)
+    assert proxy._pty_catchup_active is False
+
+    # Negative: real backpressure (slow writer) STILL enters catch-up immediately.
+    renderer.writer.idle = False
+    proxy._observe_pty_output(256, now + 0.01)
+    assert proxy._pty_catchup_active is True
+
+
 def test_semantic_renderer_retains_only_latest_clipboard_during_backpressure(
     monkeypatch,
 ):

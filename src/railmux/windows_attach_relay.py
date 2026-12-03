@@ -51,6 +51,7 @@ from railmux.fast_display_history import (
     HistoryCaptureWorker,
     LocalHistoryView,
     PeriodicPrefetchGate,
+    claim_batched_forwarded_wheel,
 )
 from railmux.setting_contracts import HISTORY_DEFAULT_LINES
 from railmux.fast_display_input import (
@@ -119,6 +120,7 @@ _LOCAL_PTY_CATCHUP_WINDOW = 0.15
 _LOCAL_PTY_CATCHUP_QUIET = 0.12
 _LOCAL_PTY_CATCHUP_MAX_STALENESS = 0.75
 _LOCAL_PTY_CATCHUP_MIN_BYTES = 1024
+_INTERACTIVE_SCROLL_WINDOW = 0.35
 _TERMINAL_WRITER_POLL = 0.01
 _TERMINAL_WRITER_CLOSE_TIMEOUT = 5.0
 _TERMINAL_WRITER_MAX_QUEUE = 8
@@ -285,6 +287,7 @@ class _SemanticTerminalRenderer:
         self._presentation_required_serial = 0
         self._selection: tuple[tuple[int, int, bytes], ...] = ()
         self._selection_dirty_rows: set[int] = set()
+        self._overlay_only_dirty = False
         self._history_overlays: (
             tuple[tuple[HistorySnapshot, tuple[bytes, ...]], ...]
         ) = ()
@@ -367,10 +370,22 @@ class _SemanticTerminalRenderer:
     ) -> None:
         if overlays == self._history_overlays:
             return
-        for snapshot, _lines in self._history_overlays + overlays:
-            self._selection_dirty_rows.update(
-                range(snapshot.y, snapshot.y + snapshot.height)
-            )
+        old_bounds = tuple(
+            (s.pane_id, s.x, s.y, s.width, s.height)
+            for s, _lines in self._history_overlays
+        )
+        new_bounds = tuple(
+            (s.pane_id, s.x, s.y, s.width, s.height)
+            for s, _lines in overlays
+        )
+        if overlays and old_bounds == new_bounds:
+            self._overlay_only_dirty = True
+        else:
+            self._overlay_only_dirty = False
+            for snapshot, _lines in self._history_overlays + overlays:
+                self._selection_dirty_rows.update(
+                    range(snapshot.y, snapshot.y + snapshot.height)
+                )
         self._history_overlays = overlays
 
     def copy_to_clipboard(self, data: bytes) -> None:
@@ -483,6 +498,7 @@ class _SemanticTerminalRenderer:
             return max(0.0, min(maximum, remaining))
         if (
             self._pending_bell
+            or self._overlay_only_dirty
             or self._pending_status is not None
             or self._path_prompt_needs_paint
             or self._claude_history_prompt_needs_paint
@@ -504,6 +520,7 @@ class _SemanticTerminalRenderer:
             return False
         local_ui_pending = bool(
             self._pending_bell
+            or self._overlay_only_dirty
             or self._pending_status is not None
             or self._path_prompt_needs_paint
             or self._claude_history_prompt_needs_paint
@@ -527,11 +544,20 @@ class _SemanticTerminalRenderer:
             if self._screen is not None and self._selection_dirty_rows:
                 rows = set(self._selection_dirty_rows)
                 self._selection_dirty_rows.clear()
+                self._overlay_only_dirty = False
                 self.surface.paint_changed_rows(
                     self._screen,
                     self._history_overlays,
                     self._selection,
                     rows,
+                )
+                painted = True
+            elif self._screen is not None and self._overlay_only_dirty:
+                self._overlay_only_dirty = False
+                self.surface.paint_overlays(
+                    self._screen,
+                    self._history_overlays,
+                    self._selection,
                 )
                 painted = True
             painted = self._paint_pending_local_ui(now) or painted
@@ -544,6 +570,12 @@ class _SemanticTerminalRenderer:
         )
         if screen is None:
             raise WindowsAttachRelayError("local terminal screen lost its update base")
+        if self._overlay_only_dirty:
+            for snapshot, _lines in self._history_overlays:
+                self._selection_dirty_rows.update(
+                    range(snapshot.y, snapshot.y + snapshot.height)
+                )
+            self._overlay_only_dirty = False
         if self._selection_dirty_rows:
             screen = replace(
                 screen,
@@ -1392,6 +1424,7 @@ class LocalPtyClient:
         self._pty_seen_output = False
         self._pty_burst_started = started
         self._pty_burst_bytes = 0
+        self._interactive_scroll_until = 0.0
         if session_id is not None:
             import pyte
 
@@ -1803,6 +1836,8 @@ class LocalPtyClient:
     def _forward_input_part(
         self,
         part: bytes | BracketedPasteInput | SgrMouseEvent,
+        *,
+        forwarded_wheel_directions: set[int] | None = None,
     ) -> None:
         if (
             self._claude_history_prompt_mouse_button is not None
@@ -1956,7 +1991,9 @@ class LocalPtyClient:
             # keeps the whole gesture.
             if not self._selection.capturing:
                 return
-        if self._selection.capturing:
+        if event.wheel_direction != 0:
+            source = None
+        elif self._selection.capturing:
             # Once the newer frame is physically visible, revalidate the
             # captured route before consuming another event. During a queued
             # transition the old snapshot remains the visible authority.
@@ -1988,14 +2025,26 @@ class LocalPtyClient:
         if action.open_target is not None:
             self._open_target(action.open_target)
         if not action.handled:
-            self._apply_history_action(
-                self._history.pointer_event(
-                    event,
-                    self._focused_history_pane_id(),
-                    status_row=self._status_row(),
-                    now=time.monotonic(),
-                )
+            now = time.monotonic()
+            history_action = self._history.pointer_event(
+                event,
+                self._focused_history_pane_id(),
+                status_row=status_row,
+                now=now,
             )
+            if event.wheel_direction != 0 and history_action.forwarded_input:
+                if (
+                    forwarded_wheel_directions is not None
+                    and not claim_batched_forwarded_wheel(
+                        event, forwarded_wheel_directions
+                    )
+                ):
+                    history_action = replace(history_action, forwarded_input=b"")
+                else:
+                    self._interactive_scroll_until = (
+                        now + _INTERACTIVE_SCROLL_WINDOW
+                    )
+            self._apply_history_action(history_action)
 
     def poll(self) -> int | None:
         return self.returncode
@@ -2047,9 +2096,13 @@ class LocalPtyClient:
             _LOCAL_PTY_CATCHUP_MIN_BYTES,
             (self._size[0] * self._size[1]) // 2,
         )
+        burst_enters_catchup = (
+            self._pty_burst_bytes >= catchup_threshold
+            and now >= getattr(self, "_interactive_scroll_until", 0.0)
+        )
         if (
             self._pty_backlog_pending
-            or self._pty_burst_bytes >= catchup_threshold
+            or burst_enters_catchup
             or not self._renderer.writer.idle
         ):
             self._enter_pty_catchup(now)
@@ -2172,12 +2225,16 @@ class LocalPtyClient:
                 if not data:
                     self.terminate()
                     return
+                forwarded_wheel_directions: set[int] = set()
                 for part in self._input_decoder.feed(data):
                     if isinstance(part, bytes):
                         for key_part in split_page_key_input(part):
                             self._forward_input_part(key_part)
                     else:
-                        self._forward_input_part(part)
+                        self._forward_input_part(
+                            part,
+                            forwarded_wheel_directions=forwarded_wheel_directions,
+                        )
                 # Interactive feedback outranks replay coalescing. A later
                 # screen-sized burst can enter catch-up mode again.
                 self._leave_pty_catchup(time.monotonic())
