@@ -681,3 +681,80 @@ def test_sessions_pane_all_agents_shows_provider_on_metadata_line():
     assert "Codex · " in rendered
     assert pane.sidebar_scope == "All"
     assert pane.sidebar_title == "Sessions workspace"
+
+
+def test_devin_pre_launch_snapshot_allows_resuming_existing_but_defers_new_session(monkeypatch):
+    from types import SimpleNamespace
+    from railmux import session_lease
+    from railmux.modes import DEVIN_MODE
+
+    cwd = Path("/project")
+    other_cwd = Path("/other")
+    project = devin_index.project_for(cwd)
+    other_project = devin_index.project_for(other_cwd)
+    existing = SessionMeta(project, "clever-tiglon", Path(), "Existing", 2, 100, 10.0,
+                           session_type="devin")
+    other_existing = SessionMeta(other_project, "other-proj", Path(), "Other", 1, 50, 10.0,
+                                 session_type="devin")
+    post_launch = SessionMeta(project, "fresh-owl", Path(), "Fresh", 1, 10, 20.0,
+                              session_type="devin")
+
+    index = devin_index.DevinIndex("devin")
+    index.snapshot = {
+        existing.session_id: devin_index.DevinSession(existing, False, None),
+        other_existing.session_id: devin_index.DevinSession(other_existing, False, None),
+    }
+
+    app = App.__new__(App)
+    app._devin_index = index
+    pre_ids, pre_complete = app._existing_session_ids(cwd, project, "devin")
+    assert pre_ids == frozenset({"clever-tiglon"})
+    assert pre_complete is False
+
+    key = "__new__-abcdef-1"
+    app._running = {
+        key: _Running(
+            key=key,
+            tmux_name="dv-new---abcdef-1",
+            label="project/(new)",
+            project=project,
+            placeholder_path=cwd,
+            created_at=15.0,
+            session_type="devin",
+            pre_launch_ids=pre_ids,
+            allow_heuristic_resolution=pre_complete,
+        )
+    }
+    app._workspace = SimpleNamespace(primary=SimpleNamespace(pane_id="%2"))
+    app._discover_orphans_consistent = MagicMock()
+    app._discover_legacy_running = MagicMock()
+    app._resolve_placeholders = MagicMock()
+    app._agent_session_alive = MagicMock(return_value=True)
+    app._configured_mode_binary = lambda _mode: "devin"
+    app._warn_missing_mode_binary = lambda _mode: False
+    app._modes = lambda: SimpleNamespace(resolve=lambda _st: DEVIN_MODE)
+    app._session_lease_root = lambda _st: Path("/tmp")
+    app._session_lease_ids = lambda meta: [meta.session_id]
+    app._set_status = MagicMock()
+    app._launch = MagicMock(return_value=True)
+    lease_claim = MagicMock()
+    monkeypatch.setattr(session_lease, "acquire", MagicMock(return_value=lease_claim))
+
+    # Positive case: pre-existing Devin session can still be resumed while an
+    # initializing blank Devin placeholder exists in the same project.
+    assert app._launch_resume(existing) is True
+    app._launch.assert_called_once()
+
+    # Negative boundary: a newly appearing post-launch Devin session not in
+    # pre_launch_ids is still deferred while the initializing placeholder lives.
+    app._launch.reset_mock()
+    app._set_status.reset_mock()
+    index.snapshot[post_launch.session_id] = devin_index.DevinSession(
+        post_launch, False, None,
+    )
+    assert app._launch_resume(post_launch) is False
+    app._launch.assert_not_called()
+    app._set_status.assert_called_once_with(
+        "Resume deferred: a live initializing agent in this project could own this session",
+        "error",
+    )

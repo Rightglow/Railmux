@@ -2476,7 +2476,8 @@ def test_devin_click_cursor_input_end_to_end_with_selection_source():
 
 
 def test_codex_history_pins_the_prompt_for_the_visible_turn_without_shifting_links():
-    from railmux.fast_display_input import _pane_rows, _target_in_rows
+    from railmux.fast_display_history import _SGR_STYLE_RE, render_codex_prompt
+    from railmux.fast_display_input import _display_width, _pane_rows, _target_in_rows
     from railmux.fast_display_protocol import ServerMessageDecoder, encode_history_batch
 
     x, y, width, height = 30, 1, 38, 5
@@ -2503,8 +2504,19 @@ def test_codex_history_pins_the_prompt_for_the_visible_turn_without_shifting_lin
     for _ in range(4):
         assert view.wheel(wheel).render_history
     _, visible = view.overlays()[0]
+    assert visible[0].startswith(b"\033[1;2;48;5;8m\xe2\x80\xba \033[0;48;5;8m")
+    assert visible[0].endswith(b"\033[0m")
     assert b"Latest question with more context" in visible[0]
+    plain_header = _SGR_STYLE_RE.sub(b"", visible[0]).decode()
+    assert sum(_display_width(ch) for ch in plain_header) == width
     assert visible[1:3] == (b"first answer row", link_row)
+
+    # Truncated CJK prompt also fills exact pane width with gray background.
+    cjk_header = render_codex_prompt("向上滚动历史的时候第一行缩略应该有灰色背景测试", 24)
+    assert cjk_header.startswith(b"\033[1;2;48;5;8m\xe2\x80\xba \033[0;48;5;8m")
+    assert cjk_header.endswith(b"\033[0m")
+    cjk_plain = _SGR_STYLE_RE.sub(b"", cjk_header).decode()
+    assert "…" in cjk_plain and sum(_display_width(ch) for ch in cjk_plain) == 24
 
     selection = view.selection_source(wheel, (), focused_pane_id="%8")
     assert selection is not None and selection.rows[0] == b""
@@ -2519,6 +2531,16 @@ def test_codex_history_pins_the_prompt_for_the_visible_turn_without_shifting_lin
     for _ in range(3):
         view.wheel(wheel)
     assert b"Earlier question" in view.overlays()[0][1][0]
+
+    # Negative preservation: without codex_prompt_context, row 0 stays untouched.
+    view.cancel()
+    plain_snap = replace(snapshot, codex_prompt_context=None)
+    message, = InputFrameDecoder().feed(view.begin_prefetch(1.5))
+    request_id, _depth = decode_history_prefetch(message.data)
+    view.accept_prefetch(HistoryBatch(request_id, (replace(plain_snap, request_id=request_id),)))
+    for _ in range(4):
+        assert view.wheel(wheel).render_history
+    assert view.overlays()[0][1][0] == b"first answer row"
 
     view.cancel()
     short = replace(snapshot, height=3)

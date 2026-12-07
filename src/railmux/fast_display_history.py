@@ -283,10 +283,14 @@ def render_codex_prompt(label: str, width: int) -> bytes:
             while remaining < 1 and parts:
                 remaining += _display_width(parts.pop())
             parts.append("…")
+            remaining -= 1
             break
         parts.append(char)
         remaining -= cells
-    return ("\033[1;2m›\033[22m " + "".join(parts) + "\033[0m").encode()
+    pad = " " * max(0, remaining + 1)
+    return (
+        "\033[1;2;48;5;8m› \033[0;48;5;8m" + "".join(parts) + pad + "\033[0m"
+    ).encode()
 
 
 @dataclass

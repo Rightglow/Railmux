@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.3.dev3] - 2026-12-07
+
+### Fixed
+
+- Restore the full-width gray background (`\033[48;5;8m`) on the pinned
+  first-row Codex user-prompt summary during Local history scrollback
+  (`render_codex_prompt`), padding both short and truncated CJK prompts to the
+  pane width and preserving live-seam deduplication in
+  `_codex_screen_has_pinned_prompt()`.
+- Fix Devin session resume falsely failing with
+  `Resume deferred: a live initializing agent in this project could own this session`
+  when an unrelated blank/initializing Devin pane exists in the same project:
+  `_existing_session_ids(..., "devin")` now snapshots already-known Devin
+  session IDs in the project while keeping `complete=False` so placeholder
+  promotion still requires exact ACP lock-PID proof and newly created
+  post-launch sessions remain protected.
+
+This release uses SSH display protocol v19, compatible with Railmux 0.5.1 and 0.5.2.
+
 ## [0.5.3.dev2] - 2026-12-07
 
 ### Fixed

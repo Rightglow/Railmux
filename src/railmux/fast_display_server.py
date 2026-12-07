@@ -2121,7 +2121,7 @@ def _codex_screen_has_pinned_prompt(
     if not first.startswith("› ".encode()):
         return False
     label = codex_prompt_before(transcript, kept)
-    if not label or first != _OVERLAP_STYLE_RE.sub(b"", render_codex_prompt(label, width)):
+    if not label or first != _OVERLAP_STYLE_RE.sub(b"", render_codex_prompt(label, width)).rstrip():
         return False
     # A real user row participates in the overlap and moves the seam. The
     # pinned row precedes the body in the viewport only.

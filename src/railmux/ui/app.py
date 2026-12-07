@@ -5578,7 +5578,17 @@ class App:
         elif session_type == "devin":
             # A lock holder in the live pane's process tree is the only proof
             # used to associate a newly created Devin session with its pane.
-            return frozenset(), False
+            # Snapshot already-known IDs so resuming a pre-existing Devin
+            # session is not deferred behind an initializing placeholder while
+            # keeping complete=False so heuristic resolution stays disabled.
+            index = getattr(self, "_devin_index", None)
+            target_path = self._path_key(cwd)
+            raw = [
+                record.meta
+                for record in (index.snapshot or {}).values()
+                if self._path_key(record.meta.project.real_path) == target_path
+            ] if index is not None else []
+            return frozenset(s.session_id for s in raw), False
         elif project is not None and project.claude_dir != Path():
             raw = self._session_cache.list_sessions(project)
             complete = True
