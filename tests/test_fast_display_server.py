@@ -2866,6 +2866,105 @@ def test_codex_local_history_stitches_body_without_a_second_prompt(
     assert selection is not None and selection.rows[0] == b""
 
 
+@pytest.mark.parametrize("case", ["cjk_ascii_wrap", "long_token_wrap", "single_anchor", "actual_repeat"])
+def test_codex_local_history_strips_wrapped_pinned_prompt_without_dropping_real_turn(
+    monkeypatch, tmp_path, case,
+):
+    server = fast_display_server
+    session_id = "019fc7c1-a27c-7ae0-9937-7570552a112a"
+    path = tmp_path / f"rollout-2026-08-04T02-49-33-{session_id}.jsonl"
+    width = 108
+    if case == "long_token_wrap":
+        width = 64
+        user_message = (
+            "Check https://example.test/very/long/deployment/path/"
+            "streaming_visual_gen_option_name_without_spaces please"
+        )
+        pinned_row = (
+            "[1;2;48;5;8m› [0;48;5;8m"
+            "Check https://example.test/very/long/deployment/path/streamin…[0m"
+        )
+    else:
+        user_message = (
+            "我看完了，我觉得你基于igor的思路细化的最终方案看起来不错，"
+            "不过虽然我认为cli层面目前最好有独立的--visual_gen_streaming和原路线分开，"
+            "不过类层面统一保持入口。"
+        )
+        pinned_row = (
+            "[1;2;48;5;8m› [0;48;5;8m"
+            "我看完了，我觉得你基于igor的思路细化的最终方案看起来不错，"
+            "不过虽然我认为cli层面目前最好有独立的--visual_…[0m"
+        )
+    answer = [f"Distinct comparison measurement from run {i:03d}." for i in range(120)]
+    newest = ["The final comparison uses the same input.", "Both runs report a stable result."]
+    messages = [("UserMessage", user_message), ("AgentMessage", "\n".join(answer))]
+    if case == "actual_repeat":
+        messages += [("UserMessage", user_message), ("AgentMessage", "\n".join(newest))]
+        first_wrapped = (
+            "› 我看完了，我觉得你基于igor的思路细化的最终方案看起来不错，"
+            "不过虽然我认为cli层面目前最好有独立的"
+        )
+        second_wrapped = "  --visual_gen_streaming和原路线分开，不过类层面统一保持入口。"
+        body = [first_wrapped, second_wrapped, "", f"• {newest[0]}", f"  {newest[1]}"]
+        screen = "\n".join([*body, "", "› ", ""])
+    elif case == "single_anchor":
+        # Only one body row matches the transcript; the pinned prompt itself
+        # should not poison the single-anchor seam match.
+        screen = "\n".join([
+            pinned_row,
+            f"  {answer[-1]}",
+            "",
+            "• Live diff not yet persisted",
+            "",
+            "› ",
+            "",
+            "",
+        ])
+    else:
+        body = [f"  {row}" for row in answer[-5:]]
+        screen = "\n".join([pinned_row, *body, "", "› ", ""])
+
+    path.write_text("".join(
+        json.dumps({"type": "event_msg", "payload": {"type": "item_completed", "item": {
+            "type": kind, "content": [{"type": "text", "text": message}],
+        }}}) + "\n"
+        for kind, message in messages
+    ))
+    locator = server.tmux_server.encode_transcript_source("codex", session_id, path)
+    assert locator is not None
+    monkeypatch.setattr(
+        subprocess, "check_output", lambda *_a, **_kw: screen.encode(),
+    )
+    pane = server._PaneGeometry(
+        "%8", 31, 0, width, 8, mouse_forwardable=True, alternate_on=True,
+        transcript_source=locator, transcript_backed=True,
+        transcript_provider="codex", codex_history_policy="local",
+    )
+    pyte = server._extended_pyte(__import__("pyte"))
+    deep = server._capture_pane_history(pyte, pane, 2, 400)
+    assert deep is not None
+    visible = [server._OVERLAP_STYLE_RE.sub(b"", row).decode().strip() for row in deep.lines]
+    prompt_rows = [row for row in visible if row.startswith("› ") and row != "›"]
+    if case == "actual_repeat":
+        assert len(prompt_rows) == 2
+        assert visible[visible.index(answer[-1]) + 1].startswith("› 我看完了")
+    else:
+        assert len(prompt_rows) == 1
+        assert not any(row.endswith("…") and row.startswith("› ") for row in visible)
+        if case == "single_anchor":
+            assert visible.count(answer[-1]) == 1
+        else:
+            start = visible.index(answer[-6])
+            assert visible[start:start + 6] == answer[-6:]
+
+
+def test_codex_pinned_prompt_matches_rejects_short_literal_ellipsis_prefix():
+    server = fast_display_server
+    label = "我看完了，我觉得你基于igor的思路细化的最终方案看起来不错，请继续。"
+    assert not server._codex_pinned_prompt_matches("› 我看完了…", label, 108)
+    assert server._codex_pinned_prompt_matches("› 我看完了…", "我看完了…", 108)
+
+
 @pytest.mark.parametrize("layout", ["shared_boundary", "shifted_boundary", "native"])
 def test_codex_local_history_stitches_rewrapped_table_links(monkeypatch, tmp_path, layout):
     server = fast_display_server

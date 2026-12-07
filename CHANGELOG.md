@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.3.dev4] - 2026-12-07
+
+### Fixed
+
+- Fix Codex Local history seam stitching duplicating the live pinned user
+  prompt (`› ...…`) inside the middle of an assistant reply when the prompt
+  wrapped across a CJK/ASCII or long-token boundary in the transcript:
+  `_codex_pinned_prompt_matches()` now compares whitespace-free text for full
+  and width-truncated pinned headers (matching `_overlap_text()`), handles
+  single-anchor seam interference in `_codex_screen_has_pinned_prompt()`, and
+  still preserves real repeated user turns.
+
+This release uses SSH display protocol v19, compatible with Railmux 0.5.1 and 0.5.2.
+
 ## [0.5.3.dev3] - 2026-12-07
 
 ### Fixed

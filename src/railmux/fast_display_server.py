@@ -93,6 +93,7 @@ from railmux.fast_display_history import (
     codex_prompt_before,
     render_codex_prompt,
 )
+from railmux.fast_display_input import _display_width
 from railmux.terminal_screen import (
     HyperlinkTrackingStream,
     Osc52ClipboardDecoder as _Osc52ClipboardDecoder,
@@ -2111,21 +2112,59 @@ def _transcript_screen_seam(
     return _TranscriptSeam(first + keep)
 
 
+def _codex_pinned_prompt_matches(first_text: str, label: str, width: int) -> bool:
+    """Return True when *first_text* is Codex's pinned header for *label*."""
+    if not first_text.startswith("› "):
+        return False
+    rendered = _OVERLAP_STYLE_RE.sub(
+        b"", render_codex_prompt(label, width),
+    ).decode("utf-8", errors="replace").rstrip()
+    if first_text == rendered:
+        return True
+    # Transcript wrapping can introduce or drop spaces at CJK or long-token
+    # wrap boundaries, so compare whitespace-free text like overlap matching.
+    first_body = first_text[2:]
+    compact_first = _OVERLAP_SPACE_RE.sub("", first_body)
+    compact_label = _OVERLAP_SPACE_RE.sub("", label)
+    if not compact_first or not compact_label:
+        return False
+    if compact_first == compact_label:
+        return True
+    if first_body.endswith("…"):
+        prefix = _OVERLAP_SPACE_RE.sub("", first_body[:-1])
+        first_width = sum(_display_width(char) for char in first_text)
+        margin = max(4, width // 10)
+        if (
+            prefix
+            and first_width >= max(12, width - margin)
+            and compact_label.startswith(prefix)
+            and len(compact_label) > len(prefix)
+        ):
+            return True
+    return False
+
+
 def _codex_screen_has_pinned_prompt(
     transcript: Sequence[bytes], screen: Sequence[bytes], kept: int, width: int,
 ) -> bool:
     """Confirm that the first native row repeats a prompt before the seam."""
-    if kept == len(transcript) or len(screen) < 4 or width < 16:
+    if len(screen) < 4 or width < 16:
         return False
-    first = _OVERLAP_STYLE_RE.sub(b"", screen[0]).rstrip()
-    if not first.startswith("› ".encode()):
-        return False
-    label = codex_prompt_before(transcript, kept)
-    if not label or first != _OVERLAP_STYLE_RE.sub(b"", render_codex_prompt(label, width)).rstrip():
+    first = _OVERLAP_STYLE_RE.sub(b"", screen[0]).decode(
+        "utf-8", errors="replace",
+    ).rstrip()
+    if not first.startswith("› "):
         return False
     # A real user row participates in the overlap and moves the seam. The
-    # pinned row precedes the body in the viewport only.
-    return _transcript_screen_seam(transcript, screen[1:]).transcript_rows == kept
+    # pinned row precedes the body in the viewport only (or can poison a
+    # single-anchor seam match with a competing earlier anchor).
+    skip_kept = _transcript_screen_seam(transcript, screen[1:]).transcript_rows
+    if skip_kept == len(transcript):
+        return False
+    if kept != len(transcript) and skip_kept != kept:
+        return False
+    label = codex_prompt_before(transcript, skip_kept)
+    return bool(label) and _codex_pinned_prompt_matches(first, label, width)
 
 
 _DEVIN_RULE_TOP_RE = re.compile(r"^─{10,}(?: .+ ─+)?$")
@@ -2479,13 +2518,15 @@ def _capture_pane_history(
         seam = _transcript_screen_seam(transcript_entry.rows, current_raw, codex_wrapping=codex_wrapping)
         if (
             codex_alternate
+            and seam.screen_rows == 0
             and _codex_screen_has_pinned_prompt(
                 transcript_entry.rows, current_raw, seam.transcript_rows, pane.width,
             )
         ):
             current_raw = current_raw[1:]
-            if codex_wrapping:
-                seam = _transcript_screen_seam(transcript_entry.rows, current_raw, codex_wrapping=True)
+            seam = _transcript_screen_seam(
+                transcript_entry.rows, current_raw, codex_wrapping=codex_wrapping,
+            )
         current_raw = current_raw[seam.screen_rows:]
         trimmed = len(transcript_entry.rows) - seam.transcript_rows
         transcript_lines = transcript_entry.rows[:seam.transcript_rows]
