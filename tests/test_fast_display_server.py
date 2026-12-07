@@ -1838,6 +1838,31 @@ def test_transcript_wrapper_preserves_combined_sgr_after_line_wrap():
     assert b"\033[31m" in rows[1]
 
 
+def test_transcript_wrapper_preserves_truecolor_and_256_zero_channels_across_wrap():
+    pyte = fast_display_server._extended_pyte(__import__("pyte"))
+
+    rgb_rows, rgb_dropped, _ = fast_display_server._wrap_transcript_rows(
+        pyte,
+        "\033[38;2;0;255;0mabcd",
+        2,
+    )
+    idx_rows, idx_dropped, _ = fast_display_server._wrap_transcript_rows(
+        pyte,
+        "\033[38;5;0mabcd",
+        2,
+    )
+    reset_rows, reset_dropped, _ = fast_display_server._wrap_transcript_rows(
+        pyte,
+        "\033[38;2;0;255;0mab\033[0mcd",
+        2,
+    )
+
+    assert not rgb_dropped and not idx_dropped and not reset_dropped
+    assert rgb_rows[1] == b"\033[0m\033[38;2;0;255;0mcd\033[0m"
+    assert idx_rows[1] == b"\033[0m\033[38;5;0mcd\033[0m"
+    assert reset_rows[1] == b"\033[0mcd\033[0m"
+
+
 def test_transcript_cache_evicts_least_recent_file_width(monkeypatch, tmp_path):
     pyte = fast_display_server._extended_pyte(__import__("pyte"))
     monkeypatch.setattr(fast_display_server, "_TRANSCRIPT_CACHE_LIMIT", 2)

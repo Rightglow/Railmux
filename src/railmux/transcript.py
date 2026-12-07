@@ -26,8 +26,10 @@ RESET = "\033[0m"
 CLAUDE_ACCENT = "\033[38;5;147m"
 CLAUDE_MUTED = "\033[38;5;244m"
 ITALIC = "\033[3m"
+UNDERLINE = "\033[4m"
 BOLD_OFF = "\033[22m"
 ITALIC_OFF = "\033[23m"
+UNDERLINE_OFF = "\033[24m"
 FG_DEFAULT = "\033[39m"
 LINK_END = "\033]8;;\033\\"
 
@@ -591,7 +593,13 @@ def _vertical_table(
     return rendered
 
 
-def _markdown_inline(line: str, *, bold: bool = False) -> str:
+def _markdown_inline(
+    line: str,
+    *,
+    bold: bool = False,
+    code_color: str = CLAUDE_ACCENT,
+    bold_color: str = "",
+) -> str:
     """Style inline code, bold, italic and link spans like Claude's view.
 
     Only targeted "off" codes close each span, so an enclosing style (for
@@ -604,21 +612,49 @@ def _markdown_inline(line: str, *, bold: bool = False) -> str:
         code, strong, strong_alt, emphasis = (
             match.group(2), match.group(3), match.group(4), match.group(5))
         if code is not None:
-            return f"{CLAUDE_ACCENT}{code}{FG_DEFAULT}"
+            if bold and bold_color:
+                return f"{BOLD_OFF}{code_color}{code}{BOLD}{bold_color}"
+            return f"{code_color}{code}{FG_DEFAULT}"
         if match.group(6) is not None:
-            return _link(_markdown_inline(match.group(6), bold=bold),
-                         match.group(7))
+            return _link(
+                _markdown_inline(
+                    match.group(6),
+                    bold=bold,
+                    code_color=code_color,
+                    bold_color=bold_color,
+                ),
+                match.group(7),
+            )
         if strong is not None or strong_alt is not None:
             inner = _markdown_inline(
-                strong if strong is not None else strong_alt, bold=True)
-            return inner if bold else f"{BOLD}{inner}{BOLD_OFF}"
-        return f"{ITALIC}{_markdown_inline(emphasis, bold=bold)}{ITALIC_OFF}"
+                strong if strong is not None else strong_alt,
+                bold=True,
+                code_color=code_color,
+                bold_color=bold_color,
+            )
+            if bold:
+                return inner
+            if bold_color:
+                return f"{BOLD}{bold_color}{inner}{BOLD_OFF}{FG_DEFAULT}"
+            return f"{BOLD}{inner}{BOLD_OFF}"
+        inner_emphasis = _markdown_inline(
+            emphasis,
+            bold=bold,
+            code_color=code_color,
+            bold_color=bold_color,
+        )
+        return f"{ITALIC}{inner_emphasis}{ITALIC_OFF}"
 
     return _MD_INLINE_RE.sub(replace, line)
 
 
 def _markdown_lines(
-    lines: list[str], width: int | None = None, *, inline=None, literal=None,
+    lines: list[str],
+    width: int | None = None,
+    *,
+    inline=None,
+    literal=None,
+    heading_style: str = BOLD,
 ) -> list[str]:
     """Approximate Claude Code's markdown rendering for sanitized text lines.
 
@@ -654,7 +690,7 @@ def _markdown_lines(
         heading = _MD_HEADING_RE.match(line)
         if heading:
             inner = inline(heading.group(2), bold=True)
-            rendered.append(f"{BOLD}{inner}{RESET}")
+            rendered.append(f"{heading_style}{inner}{RESET}")
             # Claude always leaves a blank line below a heading.
             if index < len(lines) and lines[index].strip():
                 rendered.append("")

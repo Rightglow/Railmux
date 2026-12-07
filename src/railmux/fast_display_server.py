@@ -1638,6 +1638,28 @@ def _read_transcript_tail(fd: int) -> tuple[str, bool]:
     return raw.decode("utf-8", errors="replace"), start > 0
 
 
+def _sgr_reset_index(params: list[str]) -> int:
+    """Return the last SGR reset index without mistaking 256/RGB 0 channels."""
+    reset_at = -1
+    index = 0
+    while index < len(params):
+        param = params[index]
+        if param in ("", "0"):
+            reset_at = index
+            index += 1
+        elif param in ("38", "48", "58") and index + 1 < len(params):
+            mode = params[index + 1]
+            if mode == "5":
+                index += 3
+            elif mode == "2":
+                index += 5
+            else:
+                index += 2
+        else:
+            index += 1
+    return reset_at
+
+
 def _wrap_transcript_rows(
     pyte: object, text: str, width: int
 ) -> tuple[tuple[bytes, ...], bool, int]:
@@ -1685,10 +1707,7 @@ def _wrap_transcript_rows(
         if token.startswith("\x1b["):
             encoded = token.encode("ascii")
             params = token[2:-1].split(";")
-            reset_at = max(
-                (index for index, param in enumerate(params) if param in ("", "0")),
-                default=-1,
-            )
+            reset_at = _sgr_reset_index(params)
             if reset_at >= 0:
                 active.clear()
                 remaining = params[reset_at + 1 :]

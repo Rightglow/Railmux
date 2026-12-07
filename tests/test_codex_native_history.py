@@ -3,7 +3,14 @@ from __future__ import annotations
 import json
 import re
 
-from railmux.codex_transcript import render_codex_native
+from railmux.codex_transcript import (
+    CODEX_BLUE,
+    CODEX_BOLD_ACCENT,
+    CODEX_CODE,
+    CODEX_GREEN,
+    render_codex_native,
+)
+from railmux.transcript import CLAUDE_ACCENT, UNDERLINE
 
 _STYLE = re.compile(r"\x1b\[[0-9;]*m|\x1b\]8;;[^\x1b]*\x1b\\")
 
@@ -206,3 +213,55 @@ def test_codex_links_retain_full_targets_in_text_tables_and_wrapped_code():
 
     assert all(linked_rows(url) for url in (explicit, angled, table))
     assert linked_rows(fenced) >= 2
+
+
+def test_codex_inline_code_and_quote_use_codex_colors_not_claude_purple() -> None:
+    from railmux.fast_display_server import _extended_pyte, _wrap_transcript_rows
+
+    records = [
+        {"type": "session_meta", "payload": {"cwd": "/w", "cli_version": "0.167.0"}},
+        _agent(
+            "# Section\n\n"
+            "- **PR `#21831` Review**：see `codex_transcript.py` and [docs](https://example.com/a)\n\n"
+            "> quoted `code` stays green\n\n"
+            "| File | Note |\n"
+            "| --- | --- |\n"
+            "| `app.py` | ok |"
+        ),
+    ]
+    projected = "".join(
+        render_codex_native([json.dumps(r, ensure_ascii=False) + "\n" for r in records], width=70)
+    )
+
+    assert CLAUDE_ACCENT not in projected
+    assert f"{CODEX_CODE}codex_transcript.py\033[39m" in projected
+    assert f"{CODEX_CODE}app.py\033[39m" in projected
+    assert f"\033[1m{CODEX_BOLD_ACCENT}Section\033[0m" in projected
+    assert (
+        f"\033[1m{CODEX_BOLD_ACCENT}PR \033[22m{CODEX_CODE}#21831"
+        f"\033[1m{CODEX_BOLD_ACCENT} Review\033[22m\033[39m"
+    ) in projected
+    assert f"{UNDERLINE}{CODEX_BLUE}\033]8;;https://example.com/a\033\\" in projected
+    assert f"{CODEX_GREEN}> quoted {CODEX_CODE}code{CODEX_GREEN} stays green\033[0m" in projected
+
+    rows, _dropped, _total = _wrap_transcript_rows(
+        _extended_pyte(__import__("pyte")), projected, 70
+    )
+    joined = b"\n".join(rows)
+    assert CODEX_CODE.encode() in joined
+    assert CLAUDE_ACCENT.encode() not in joined
+
+
+def test_codex_pre_0167_keeps_plain_bold_while_using_codex_code_green() -> None:
+    records = [
+        {"type": "session_meta", "payload": {"cwd": "/w", "cli_version": "0.162.1"}},
+        _agent("**Heading** with `inline_code`"),
+    ]
+    projected = "".join(
+        render_codex_native([json.dumps(r, ensure_ascii=False) + "\n" for r in records], width=60)
+    )
+
+    assert CLAUDE_ACCENT not in projected
+    assert CODEX_BOLD_ACCENT not in projected
+    assert "\033[1mHeading\033[22m" in projected
+    assert f"{CODEX_CODE}inline_code\033[39m" in projected

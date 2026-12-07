@@ -30,6 +30,8 @@ from railmux.transcript import (
     ITALIC,
     RED,
     RESET,
+    UNDERLINE,
+    UNDERLINE_OFF,
     _CJK_PUNCTUATION,
     _CODEX_SYNTHETIC_PREFIXES,
     _char_width,
@@ -48,7 +50,8 @@ def _wrap_rows(rows: list[str], width: int | None, prefix: int) -> list[str]:
 CODEX_GREEN = "\033[38;5;2m"
 CODEX_RED = "\033[38;5;1m"
 CODEX_BLUE = "\033[38;5;75m"
-CODEX_CYAN = "\033[36m"
+CODEX_CODE = "\033[38;2;166;227;161m"
+CODEX_BOLD_ACCENT = "\033[38;5;211m"
 
 _PROMPT = f"{BOLD}{DIM}›{RESET}"
 _BULLET = f"{DIM}•{RESET}"
@@ -110,11 +113,23 @@ def _async_question_reply_text(text: str) -> str | None:
     return message
 
 
-def _web_url(url: str) -> str:
-    return f"{CODEX_CYAN}{_link(url, url)}{FG_DEFAULT}"
+def _has_codex_bold_accent(version: str | None) -> bool:
+    if not version:
+        return False
+    parts: list[int] = []
+    for component in version.split(".")[:2]:
+        match = re.match(r"(\d+)", component)
+        if match is None:
+            return False
+        parts.append(int(match.group(1)))
+    return len(parts) == 2 and tuple(parts) >= (0, 167)
 
 
-def _bare_web_link(match: re.Match[str]) -> str:
+def _web_url(url: str, *, fg_reset: str = FG_DEFAULT) -> str:
+    return f"{UNDERLINE}{CODEX_BLUE}{_link(url, url)}{UNDERLINE_OFF}{fg_reset}"
+
+
+def _bare_web_link(match: re.Match[str], *, fg_reset: str = FG_DEFAULT) -> str:
     raw = match.group(0)
     url = raw.rstrip(".,;:!?")
     pairs = {")": "(", "]": "[", "}": "{"}
@@ -123,27 +138,49 @@ def _bare_web_link(match: re.Match[str]) -> str:
         if url.count(closer) <= url.count(pairs[closer]):
             break
         url = url[:-1]
-    return _web_url(url) + raw[len(url):]
+    return _web_url(url, fg_reset=fg_reset) + raw[len(url):]
 
 
 def _link_bare_urls(line: str) -> str:
     return _WEB_URL_RE.sub(_bare_web_link, line)
 
 
-def _codex_inline(line: str, *, bold: bool = False) -> str:
+def _codex_inline(
+    line: str, *, bold: bool = False, bold_color: str = "",
+) -> str:
     """Keep the visible destination and a full OSC 8 URL on every wrapped row."""
     parts: list[str] = []
     last = 0
+    fg_reset = bold_color if bold and bold_color else FG_DEFAULT
     for match in _LINK_RE.finditer(line):
-        parts.append(_markdown_inline(line[last:match.start()], bold=bold))
+        parts.append(
+            _markdown_inline(
+                line[last:match.start()],
+                bold=bold,
+                code_color=CODEX_CODE,
+                bold_color=bold_color,
+            )
+        )
         if match.group(1) is not None:
-            label = _markdown_inline(match.group(1), bold=bold)
+            label = _markdown_inline(
+                match.group(1),
+                bold=bold,
+                code_color=CODEX_CODE,
+                bold_color=bold_color,
+            )
             target = match.group(2) or re.sub(r"\\([()])", r"\1", match.group(3))
-            parts.append(f"{label} ({_web_url(target)})")
+            parts.append(f"{label} ({_web_url(target, fg_reset=fg_reset)})")
         else:
-            parts.append(_bare_web_link(match))
+            parts.append(_bare_web_link(match, fg_reset=fg_reset))
         last = match.end()
-    parts.append(_markdown_inline(line[last:], bold=bold))
+    parts.append(
+        _markdown_inline(
+            line[last:],
+            bold=bold,
+            code_color=CODEX_CODE,
+            bold_color=bold_color,
+        )
+    )
     return "".join(parts)
 
 
@@ -237,6 +274,7 @@ class _Renderer:
         self.blocks: list[str] = []
         self.turn_starts: list[int] = []
         self.cwd: str | None = None
+        self.cli_version: str | None = None
         self.explored: list[dict] = []
         self.pending_calls: dict[str, str] = {}
 
@@ -324,9 +362,11 @@ class _Renderer:
         cwd = payload.get("cwd")
         if isinstance(cwd, str) and cwd:
             self.cwd = cwd
+        version = payload.get("cli_version")
+        if isinstance(version, str) and version:
+            self.cli_version = version
         if not header or self.blocks:
             return
-        version = payload.get("cli_version")
         title = f"{DIM}>_{RESET} {BOLD}OpenAI Codex{RESET}"
         if isinstance(version, str) and version:
             title += f" (v{_sanitize_text(version)})"
@@ -349,15 +389,32 @@ class _Renderer:
         if not lines:
             return
         width = None if self.width is None else self.width - 2
+        bold_color = (
+            CODEX_BOLD_ACCENT if _has_codex_bold_accent(self.cli_version) else ""
+        )
+        heading_style = f"{BOLD}{bold_color}" if bold_color else BOLD
+
+        def inline(value: str, *, bold: bool = False) -> str:
+            return _codex_inline(value, bold=bold, bold_color=bold_color)
+
         rows: list[str] = []
         for index, line in enumerate(
-            _markdown_lines(lines, width, inline=_codex_inline, literal=_link_bare_urls)
+            _markdown_lines(
+                lines,
+                width,
+                inline=inline,
+                literal=_link_bare_urls,
+                heading_style=heading_style,
+            )
         ):
             lead = f"{_BULLET} " if index == 0 else "  "
             plain = _STYLE_RE.sub("", line)
             if plain.startswith(">"):
                 # Codex keeps the quote bar on every wrapped row.
                 body = line.split(">", 1)[1].lstrip(" ")
+                if body.endswith(RESET):
+                    body = body[:-len(RESET)]
+                body = body.replace(FG_DEFAULT, CODEX_GREEN)
                 inner = None if width is None else width - 2
                 for part in _wrap_rows([body], inner, 0):
                     rows.append(f"{lead}{CODEX_GREEN}> {part}{RESET}")

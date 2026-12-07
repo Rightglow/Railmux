@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.3.dev2] - 2026-12-07
+
+### Fixed
+
+- Fix Codex local-history (`Options → Codex history: Local`) color fidelity:
+  stop inheriting Claude's purple accent (`\033[38;5;147m`) for inline code
+  spans in `codex_transcript.py`, rendering them in Codex's green
+  (`\033[38;2;166;227;161m`) instead; align Codex links with underlined blue
+  (`\033[4m\033[38;5;75m`), preserve blockquote green after inline code/links,
+  and match Codex 0.167+ bold/heading accent styling (`\033[38;5;211m`) while
+  leaving pre-0.167 Codex bold and Claude Code rendering unchanged.
+- Fix SGR reset detection in `_wrap_transcript_rows()` so 24-bit truecolor and
+  256-color sequences containing a `0` channel (such as `38;2;0;255;0` or
+  `38;5;0`) are not mistaken for an SGR `0` reset across wrapped rows.
+- Optimize native Windows wheel scrolling in `windows_attach_relay` for both
+  `Native` and `Local` history modes: avoid false catch-up frame stalls during
+  interactive forwarded wheel scrolling, batch rapid forwarded wheel events,
+  paint local history overlays directly without double-painting the underlying
+  live rows, and skip unused selection-source construction on wheel events.
+
+This release uses SSH display protocol v19, compatible with Railmux 0.5.1 and 0.5.2.
+
 ## [0.5.3.dev1] - 2026-11-26
 
 ### Fixed
