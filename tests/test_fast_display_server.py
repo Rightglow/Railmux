@@ -3331,3 +3331,28 @@ def test_codex_cross_segment_rollback_pops_turns_from_earlier_segment(
     assert "Turn 4 new branch" in plain
     assert "Turn 2 rolled back across boundary" not in plain
     assert "Turn 3 rolled back in seg1" not in plain
+
+
+def test_osc_color_query_responder_answers_bel_st_and_split_chunks():
+    from railmux.terminal_screen import (
+        DEFAULT_OSC10_RGB,
+        DEFAULT_OSC11_RGB,
+        OscColorQueryResponder,
+    )
+
+    responder = OscColorQueryResponder()
+    assert responder.feed(b"hello \x1b]10;?\x07 world \x1b]11;?\x1b\\") == (
+        f"\033]10;rgb:{DEFAULT_OSC10_RGB}\033\\".encode("ascii"),
+        f"\033]11;rgb:{DEFAULT_OSC11_RGB}\033\\".encode("ascii"),
+    )
+    # Query split across two PTY reads.
+    assert responder.feed(b"prefix\x1b]11;") == ()
+    assert responder.feed(b"?\x1b\\suffix") == (
+        f"\033]11;rgb:{DEFAULT_OSC11_RGB}\033\\".encode("ascii"),
+    )
+    # Custom valid RGB is honored; invalid RGB falls back to defaults.
+    custom = OscColorQueryResponder(fg_rgb="FFFF/EEEE/DDDD", bg_rgb="not-rgb")
+    assert custom.feed(b"\x1b]10;?\x1b\\\x1b]11;?\x07") == (
+        b"\033]10;rgb:ffff/eeee/dddd\033\\",
+        f"\033]11;rgb:{DEFAULT_OSC11_RGB}\033\\".encode("ascii"),
+    )

@@ -1,7 +1,7 @@
 """Modal overlay widgets."""
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from functools import partial
 from pathlib import Path
 
@@ -906,6 +906,14 @@ class OptionsModal(urwid.WidgetWrap):
         "codex_history": "Codex history",
         "devin_history": "Devin history",
     }
+    _MODEL_TITLES = {
+        "codex_model": "Codex default model",
+        "devin_model": "Devin default model",
+    }
+    _MODEL_FLAG_HINTS = {
+        "codex_model": "pass -m <model> on new Codex chats",
+        "devin_model": "pass --model <model> on new Devin chats",
+    }
     _HISTORY_LABELS = {
         "local": "Local",
         "native": "Native",
@@ -961,6 +969,10 @@ class OptionsModal(urwid.WidgetWrap):
         devin_bypass_policy: str = "never",
         notification_sound_policy: str = "off",
         pane_headers_policy: str = "auto",
+        codex_default_model: str = "",
+        devin_default_model: str = "",
+        codex_model_suggestions: Sequence[str] = (),
+        devin_model_suggestions: Sequence[str] = (),
         on_layout_policy: Callable[[str], bool],
         on_yolo_policy: Callable[[str], bool],
         on_update_policy: Callable[[str], bool],
@@ -972,6 +984,8 @@ class OptionsModal(urwid.WidgetWrap):
         on_devin_bypass_policy: Callable[[str], bool] | None = None,
         on_notification_sound_policy: Callable[[str], bool] | None = None,
         on_pane_headers_policy: Callable[[str], bool] | None = None,
+        on_codex_default_model: Callable[[str], bool] | None = None,
+        on_devin_default_model: Callable[[str], bool] | None = None,
     ) -> None:
         self._on_close = on_close
         self._mode_choices = mode_choices
@@ -999,8 +1013,22 @@ class OptionsModal(urwid.WidgetWrap):
             "notification_sound": on_notification_sound_policy or (lambda _policy: False),
             "pane_headers": on_pane_headers_policy or (lambda _policy: False),
         }
+        self._models = {
+            "codex_model": codex_default_model,
+            "devin_model": devin_default_model,
+        }
+        self._model_suggestions = {
+            "codex_model": tuple(codex_model_suggestions),
+            "devin_model": tuple(devin_model_suggestions),
+        }
+        self._model_callbacks = {
+            "codex_model": on_codex_default_model or (lambda _model: False),
+            "devin_model": on_devin_default_model or (lambda _model: False),
+        }
+        self._active_model_edit: tuple[str, urwid.Edit, urwid.Text] | None = None
         self._option_rows: dict[str, list[_OptionRow]] = {}
         self._history_links: dict[str, urwid.Button] = {}
+        self._model_links: dict[str, urwid.Button] = {}
         mode_link = _SubmenuButton(f"Agent mode · {agent_label}", self._open_mode_page)
         rows: list[urwid.Widget] = [urwid.AttrMap(mode_link, "body", "focus")]
         for group, details in self._HISTORY_DETAILS.items():
@@ -1060,6 +1088,21 @@ class OptionsModal(urwid.WidgetWrap):
                 "never": "use Devin's configured default permission mode",
             },
         ))
+        rows.extend([
+            urwid.Divider(),
+            urwid.Text(("title", "Default models (new chats)")),
+            urwid.Text(
+                "Override the default model for new Codex or Devin launches; "
+                "resumed sessions keep their own model."
+            ),
+        ])
+        for group in self._MODEL_TITLES:
+            link = _SubmenuButton(
+                self._model_link_label(group),
+                partial(self._open_model_page, group),
+            )
+            self._model_links[group] = link
+            rows.append(urwid.AttrMap(link, "body", "focus"))
         rows.extend([
             urwid.Divider(),
             urwid.Text(("title", "Railmux updates")),
@@ -1165,8 +1208,84 @@ class OptionsModal(urwid.WidgetWrap):
             *rows,
         ]))
 
+    def _model_link_label(self, group: str) -> str:
+        value = self._models[group] or "Provider default"
+        return f"{self._MODEL_TITLES[group]} · {value}"
+
     def _show_main(self) -> None:
+        self._active_model_edit = None
         self._frame.body = self._main_list
+
+    def _open_model_page(self, group: str) -> None:
+        current = self._models[group]
+        seen: list[str] = []
+        for candidate in (*self._model_suggestions[group], current):
+            if candidate and candidate not in seen:
+                seen.append(candidate)
+        hint = self._MODEL_FLAG_HINTS[group]
+        option_rows: list[_OptionRow] = [
+            _OptionRow(
+                "",
+                "Provider default",
+                "let the provider choose its default model",
+                lambda selected, group=group: self._select_model(group, selected),
+            )
+        ]
+        for slug in seen:
+            option_rows.append(
+                _OptionRow(
+                    slug,
+                    slug,
+                    hint,
+                    lambda selected, group=group: self._select_model(group, selected),
+                )
+            )
+        for row in option_rows:
+            row.set_selected(row.value == current)
+        edit = urwid.Edit("Model: ", edit_text=current)
+        status = urwid.Text("")
+        self._active_model_edit = (group, edit, status)
+        save_btn = self._link(
+            "Save custom model",
+            partial(self._submit_custom_model, group, edit, status),
+        )
+        self._open_page(
+            self._MODEL_TITLES[group],
+            [
+                urwid.Text((
+                    "dim",
+                    "Applies to new conversations only; resumed sessions keep "
+                    "their own model.",
+                )),
+                *option_rows,
+                urwid.Divider(),
+                urwid.Text(("title", "Custom model")),
+                urwid.AttrMap(edit, "body", "focus"),
+                save_btn,
+                status,
+            ],
+        )
+
+    def _select_model(self, group: str, model: str) -> None:
+        if not self._model_callbacks[group](model):
+            return
+        self._models[group] = model
+        self._model_links[group].set_label(self._model_link_label(group))
+        self._show_main()
+
+    def _submit_custom_model(
+        self, group: str, edit: urwid.Edit, status: urwid.Text,
+    ) -> None:
+        candidate = edit.get_edit_text().strip()
+        if not self._model_callbacks[group](candidate):
+            status.set_text((
+                "error",
+                "Invalid model name (use letters/digits/._:/@+- or leave empty).",
+            ))
+            return
+        self._models[group] = candidate
+        self._model_links[group].set_label(self._model_link_label(group))
+        self._show_main()
 
     def _open_mode_page(self) -> None:
         rows: list[urwid.Widget] = []
@@ -1237,7 +1356,29 @@ class OptionsModal(urwid.WidgetWrap):
     def selectable(self) -> bool:
         return True
 
+    def _editing_custom_model(self) -> bool:
+        if self._active_model_edit is None:
+            return False
+        body = self._frame.body
+        if not isinstance(body, urwid.ListBox):
+            return False
+        focused = body.focus
+        if isinstance(focused, urwid.AttrMap):
+            focused = focused.original_widget
+        return focused is self._active_model_edit[1]
+
     def keypress(self, size, key):
+        if self._editing_custom_model():
+            assert self._active_model_edit is not None
+            group, edit, status = self._active_model_edit
+            if key == "esc":
+                self._show_main()
+                return None
+            if key == "enter":
+                self._submit_custom_model(group, edit, status)
+                return None
+            super().keypress(size, key)
+            return None
         if key in ("esc", "o", "O"):
             self._on_close()
             return None

@@ -292,3 +292,97 @@ def test_notification_sound_defaults_off_and_rings_only_when_enabled(tmp_path, m
     assert screen.consume_bell() is False
     decoder = ServerMessageDecoder()
     assert decoder.feed(encode_bell()) == [BellNotification()]
+
+
+def test_options_modal_default_models_suggest_save_edit_and_clear(tmp_path, monkeypatch):
+    from pathlib import Path
+    import pytest
+    from railmux.config import Config, ConfigError, load_config
+    from railmux.devin_index import command as devin_command
+    from railmux.launcher import build_codex_new_command, build_codex_resume_command
+    from railmux.provider_adapter import _codex_new, _devin_new
+
+    fake_home = tmp_path / "home"
+    codex_home = fake_home / ".codex"
+    codex_home.mkdir(parents=True)
+    (codex_home / "config.toml").write_text('model = "gpt-6.2-sol"\n', encoding="utf-8")
+    (codex_home / "models_cache.json").write_text(
+        '{"models": [{"slug": "openai/openai/eccn-gpt-6.1-sol", "visibility": "list"}]}',
+        encoding="utf-8",
+    )
+    devin_cfg = fake_home / ".config" / "devin"
+    devin_cfg.mkdir(parents=True)
+    (devin_cfg / "config.json").write_text(
+        '{"agent": {"model": "gemini-4-neon-high", "preferred_family_models": {"claude": "claude-opus-5-5-high"}}}',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
+
+    app = _app(tmp_path, monkeypatch)
+    app._config = Config(codex_home=str(codex_home))
+    app._codex_yolo_enabled = lambda: False
+    app._codex_env = lambda: {}
+    app._devin_bypass_enabled = lambda: False
+    closed = []
+    app._close_options_modal = lambda: closed.append(True)
+
+    app._open_options_modal()
+    modal = app._open_full_sidebar_modal.call_args.args[0]
+    assert modal._codex_default_model if hasattr(modal, "_codex_default_model") else True
+    assert modal._model_suggestions["codex_model"][:2] == (
+        "gpt-6.2-sol",
+        "openai/openai/eccn-gpt-6.1-sol",
+    )
+    assert modal._model_suggestions["devin_model"] == (
+        "gemini-4-neon-high",
+        "claude-opus-5-5-high",
+    )
+
+    # Open Codex model page and type a custom model containing 'o' without closing modal.
+    modal._open_model_page("codex_model")
+    assert modal._active_model_edit is not None
+    _group, edit, status = modal._active_model_edit
+    body = modal._frame.body
+    edit_index = next(
+        idx for idx, w in enumerate(body.body)
+        if getattr(w, "original_widget", w) is edit
+    )
+    body.set_focus(edit_index)
+    for ch in "gpt-6.2-sol":
+        modal.keypress((60, 24), ch)
+    assert closed == []
+    assert edit.get_edit_text() == "gpt-6.2-sol"
+    modal.keypress((60, 24), "enter")
+    assert app._settings.codex_default_model == "gpt-6.2-sol"
+    assert "gpt-6.2-sol" in modal._model_links["codex_model"].label
+
+    # New Codex launch includes -m gpt-6.2-sol; resume does not.
+    argv, _env = _codex_new(app, "codex", tmp_path)
+    assert argv[:3] == ["codex", "-m", "gpt-6.2-sol"]
+    assert build_codex_new_command("codex", tmp_path, model="gpt-6.2-sol")[:3] == [
+        "codex", "-m", "gpt-6.2-sol",
+    ]
+    assert "-m" not in build_codex_resume_command("codex", "sid-1", tmp_path)
+
+    # Devin model selection + launch command; resume keeps saved model.
+    modal._select_model("devin_model", "gemini-4-neon-high")
+    assert app._settings.devin_default_model == "gemini-4-neon-high"
+    dv_argv, _ = _devin_new(app, "devin", tmp_path)
+    assert "--model" in dv_argv and dv_argv[dv_argv.index("--model") + 1] == "gemini-4-neon-high"
+    assert "--model" not in devin_command("devin", "abc-def", model="gemini-4-neon-high")
+
+    # Config loader validates default_model values.
+    loaded = load_config(app._settings._path)
+    assert loaded.codex_default_model == "gpt-6.2-sol"
+    assert loaded.devin_default_model == "gemini-4-neon-high"
+
+    # Reject flag injection and allow clearing back to Provider default.
+    assert not app._settings.set_codex_default_model("--evil")
+    assert not app._settings.set_devin_default_model("bad model name")
+    assert app._settings.set_codex_default_model("")
+    assert app._settings.codex_default_model == ""
+
+    bad_cfg = tmp_path / "bad.toml"
+    bad_cfg.write_text('[codex]\ndefault_model = "--bad"\n', encoding="utf-8")
+    with pytest.raises(ConfigError, match="codex.default_model"):
+        load_config(bad_cfg)

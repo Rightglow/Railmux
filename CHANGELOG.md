@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.3.dev6] - 2026-12-08
+
+### Added
+
+- Add **Default models (new chats)** submenus in `Options` (`codex.default_model`
+  and `devin.default_model` in `~/.config/railmux/config.toml`) so users can
+  pick locally discovered models or enter a custom model slug to pass `-m`
+  (Codex) or `--model` (Devin) on new conversations—useful when overriding a
+  workspace `auto` policy—while resumed sessions keep their own model.
+
+### Fixed
+
+- Answer tmux's OSC 10 / OSC 11 foreground and background RGB queries in
+  `fast_display_server` (`OscColorQueryResponder` in `terminal_screen.py`,
+  configurable via `RAILMUX_OSC10_RGB` / `RAILMUX_OSC11_RGB` with dark-theme
+  defaults) so inner TUI apps like Codex `/usage` → **View analytics** render
+  their full 5-level heatmap intensity gradient instead of collapsing to a
+  single flat color.
+
+This release uses SSH display protocol v19, compatible with Railmux 0.5.1 and 0.5.2.
+
 ## [0.5.3.dev5] - 2026-12-08
 
 ### Fixed

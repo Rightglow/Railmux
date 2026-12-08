@@ -7,6 +7,7 @@ can affect a running process.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 
@@ -113,6 +114,14 @@ SETTING_CONTRACTS = {
         ("next_agent_launch",),
         choices=OPTION_POLICIES,
     ),
+    "codex.default_model": SettingContract(
+        "codex.default_model",
+        ("next_agent_launch",),
+    ),
+    "devin.default_model": SettingContract(
+        "devin.default_model",
+        ("next_agent_launch",),
+    ),
     "ui.layout_retention": SettingContract(
         "ui.layout_retention",
         ("next_soft_or_fresh_launch",),
@@ -135,3 +144,18 @@ def bounds_for(key: str) -> tuple[int, int]:
     if contract.minimum is None or contract.maximum is None:
         raise ValueError(f"{key} does not declare numeric bounds")
     return contract.minimum, contract.maximum
+
+
+_DEFAULT_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$")
+
+
+def validate_default_model(value: str) -> str | None:
+    """Return a normalized model slug, '' to clear, or None when invalid."""
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return ""
+    if _DEFAULT_MODEL_RE.fullmatch(cleaned) is None:
+        return None
+    return cleaned

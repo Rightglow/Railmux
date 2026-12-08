@@ -18,14 +18,14 @@ from tomlkit.exceptions import TOMLKitError
 from railmux.atomic_file import atomic_write_text
 from railmux.config import default_config_path
 from railmux.modes import DEFAULT_MODE_REGISTRY
-from railmux.setting_contracts import bounds_for, choices_for
+from railmux.setting_contracts import bounds_for, choices_for, validate_default_model
 
 
 MANAGED_CONFIG_KEYS: dict[str, tuple[str, ...]] = {
     "tmux": ("binary",),
     "claude": ("binary",),
-    "devin": ("binary", "auto_run"),
-    "codex": ("binary", "home", "auto_run"),
+    "devin": ("binary", "auto_run", "default_model"),
+    "codex": ("binary", "home", "auto_run", "default_model"),
     "environment": ("locale",),
     "providers": ("hidden",),
     "ui": ("layout_retention", "layout_profile"),
@@ -265,6 +265,36 @@ class Settings:
 
     def set_devin_bypass_policy(self, policy: str) -> bool:
         return self._set_choice_policy("devin", "auto_run", "devin.auto_run", policy)
+
+    # -- Default model overrides (new conversations) ---------------------
+    def _default_model(self, section: str) -> str:
+        raw = self._get(section, "default_model")
+        if not isinstance(raw, str):
+            return ""
+        validated = validate_default_model(raw)
+        return validated if validated is not None else ""
+
+    def _set_default_model(self, section: str, model: str) -> bool:
+        validated = validate_default_model(model)
+        if validated is None:
+            return False
+        if not validated:
+            return self._update_section(section, {}, remove=("default_model",))
+        return self._update_section(section, {"default_model": validated})
+
+    @property
+    def codex_default_model(self) -> str:
+        return self._default_model("codex")
+
+    def set_codex_default_model(self, model: str) -> bool:
+        return self._set_default_model("codex", model)
+
+    @property
+    def devin_default_model(self) -> str:
+        return self._default_model("devin")
+
+    def set_devin_default_model(self, model: str) -> bool:
+        return self._set_default_model("devin", model)
 
     # -- Package updates -------------------------------------------------
     @property

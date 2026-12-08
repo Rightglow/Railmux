@@ -67,6 +67,10 @@ _ANSI_BG = {
 }
 _OSC52_PREFIX = b"\033]52;"
 _OSC52_MAX_ENCODED = ((MAX_CLIPBOARD_BYTES + 2) // 3) * 4
+_OSC_COLOR_QUERY_RE = re.compile(rb"\x1b\](10|11);\?(?:\x07|\x1b\\)")
+_OSC_RGB_RE = re.compile(r"^[0-9a-fA-F]{4}/[0-9a-fA-F]{4}/[0-9a-fA-F]{4}$")
+DEFAULT_OSC10_RGB = "cdcd/d6d6/f4f4"
+DEFAULT_OSC11_RGB = "1e1e/1e1e/2e2e"
 _OSC8_PREFIX = b"\033]8;"
 _OSC8_MAX_BYTES = 16 * 1024
 _MAX_SCREEN_HYPERLINKS = 256
@@ -234,6 +238,45 @@ class Osc52ClipboardDecoder:
             if 0 < len(value) <= MAX_CLIPBOARD_BYTES:
                 decoded.append(value)
         return tuple(decoded)
+
+
+def _validated_osc_rgb(value: str | None, default: str) -> str:
+    if value is not None:
+        cleaned = value.strip()
+        if _OSC_RGB_RE.fullmatch(cleaned):
+            return cleaned.lower()
+    return default
+
+
+class OscColorQueryResponder:
+    """Answer tmux OSC 10/11 foreground/background RGB queries across chunks."""
+
+    _MAX_QUERY_LEN = 9  # ESC ] 1 1 ; ? ESC \
+
+    def __init__(
+        self,
+        *,
+        fg_rgb: str | None = None,
+        bg_rgb: str | None = None,
+    ) -> None:
+        self._fg_rgb = _validated_osc_rgb(fg_rgb, DEFAULT_OSC10_RGB)
+        self._bg_rgb = _validated_osc_rgb(bg_rgb, DEFAULT_OSC11_RGB)
+        self._tail = b""
+
+    def feed(self, data: bytes) -> tuple[bytes, ...]:
+        if not data:
+            return ()
+        chunk = self._tail + data
+        replies: list[bytes] = []
+        last_end = 0
+        for match in _OSC_COLOR_QUERY_RE.finditer(chunk):
+            code = match.group(1)
+            rgb = self._fg_rgb if code == b"10" else self._bg_rgb
+            replies.append(f"\033]{code.decode('ascii')};rgb:{rgb}\033\\".encode("ascii"))
+            last_end = match.end()
+        remaining = chunk[last_end:]
+        self._tail = remaining[-(self._MAX_QUERY_LEN - 1) :] if remaining else b""
+        return tuple(replies)
 
 
 class _ExtendedScreenMixin:

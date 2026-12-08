@@ -66,6 +66,7 @@ def command(
     session_id: str | None = None,
     *,
     bypass: bool = False,
+    model: str = "",
 ) -> list[str]:
     # tmux owns the lifetime of the interactive agent. In-process mode also
     # gives discovery an exact lock owner in the pane's process tree.
@@ -74,8 +75,11 @@ def command(
         if not _ID.fullmatch(session_id):
             raise ValueError("Invalid Devin session ID")
         argv.extend(("--resume", session_id))
-    elif bypass:
-        argv.extend(("--permission-mode", "dangerous"))
+    else:
+        if model:
+            argv.extend(("--model", model))
+        if bypass:
+            argv.extend(("--permission-mode", "dangerous"))
     return argv
 
 

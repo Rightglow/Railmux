@@ -153,8 +153,8 @@ _HISTORY_LINES_ENTRY = object()
 
 _BEHAVIOR_KEYS = {
     "ui": ("layout_retention", "layout_profile"),
-    "codex": ("auto_run",),
-    "devin": ("auto_run",),
+    "codex": ("auto_run", "default_model"),
+    "devin": ("auto_run", "default_model"),
     "updates": ("auto_update",),
     "interaction": (
         "history_lines", "claude_history", "codex_history", "devin_history",

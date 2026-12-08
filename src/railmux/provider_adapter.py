@@ -75,8 +75,11 @@ def _claude_preview(_app: App, session: SessionMeta) -> Path | None:
 
 
 def _codex_new(app: App, binary: str, cwd: Path) -> tuple[list[str], dict[str, str] | None]:
+    settings = getattr(app, "_settings", None)
+    raw_model = getattr(settings, "codex_default_model", "")
+    model = raw_model if isinstance(raw_model, str) else ""
     return build_codex_new_command(
-        codex_binary=binary, cwd=cwd, yolo=app._codex_yolo_enabled(),
+        codex_binary=binary, cwd=cwd, yolo=app._codex_yolo_enabled(), model=model,
     ), app._codex_env()
 
 
@@ -103,7 +106,10 @@ def _codex_preview(app: App, session: SessionMeta) -> Path | None:
 
 
 def _devin_new(app: App, binary: str, _cwd: Path) -> tuple[list[str], dict[str, str] | None]:
-    return devin_index.command(binary, bypass=app._devin_bypass_enabled()), None
+    settings = getattr(app, "_settings", None)
+    raw_model = getattr(settings, "devin_default_model", "")
+    model = raw_model if isinstance(raw_model, str) else ""
+    return devin_index.command(binary, bypass=app._devin_bypass_enabled(), model=model), None
 
 
 def _devin_resume(

@@ -97,6 +97,7 @@ from railmux.fast_display_input import _display_width
 from railmux.terminal_screen import (
     HyperlinkTrackingStream,
     Osc52ClipboardDecoder as _Osc52ClipboardDecoder,
+    OscColorQueryResponder as _OscColorQueryResponder,
     ScreenState as _ScreenState,
     _safe_hyperlink,
     build_screen_update,
@@ -3296,6 +3297,17 @@ def _serve_attached(
     control_packets: deque[bytes] = deque()
     history_ready: deque[bytes] = deque()
     clipboard_decoder = _Osc52ClipboardDecoder()
+    color_query_responder = _OscColorQueryResponder(
+        fg_rgb=os.environ.get("RAILMUX_OSC10_RGB"),
+        bg_rgb=os.environ.get("RAILMUX_OSC11_RGB"),
+    )
+
+    def reply_color_queries(data: bytes) -> None:
+        for reply in color_query_responder.feed(data):
+            try:
+                os.write(master_fd, reply)
+            except OSError:
+                break
     claude_history_override: str | None = None
     claude_history_persisted_at_override: str | None = None
     image_uploads = _ImageUploadController()
@@ -3368,6 +3380,7 @@ def _serve_attached(
             if not data:
                 pty_open = False
                 return
+            reply_color_queries(data)
             stream.feed(data)
             screen_changed = True
 
@@ -3692,6 +3705,7 @@ def _serve_attached(
                 if not output:
                     pty_open = False
                 else:
+                    reply_color_queries(output)
                     for clipboard_data in clipboard_decoder.feed(output):
                         queue_control_packet(
                             encode_clipboard_copy(clipboard_data),

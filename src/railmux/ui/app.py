@@ -7,6 +7,7 @@ a session-info popup.
 from __future__ import annotations
 
 import copy
+import json
 import math
 import re
 import shutil
@@ -6532,6 +6533,28 @@ class App:
             self._set_status(f"Agent pane headers: {policy}.")
             return True
 
+        def set_codex_model(model: str) -> bool:
+            if not self._settings.set_codex_default_model(model):
+                self._set_status(
+                    "Could not save Codex default model; setting unchanged.",
+                    "error",
+                )
+                return False
+            label = model or "Provider default"
+            self._set_status(f"Codex default model: {label}; applies to new Codex chats.")
+            return True
+
+        def set_devin_model(model: str) -> bool:
+            if not self._settings.set_devin_default_model(model):
+                self._set_status(
+                    "Could not save Devin default model; setting unchanged.",
+                    "error",
+                )
+                return False
+            label = model or "Provider default"
+            self._set_status(f"Devin default model: {label}; applies to new Devin chats.")
+            return True
+
         modal = OptionsModal(
             agent_label=self._active_mode().label,
             mode_choices=self._mode_menu_entries,
@@ -6545,6 +6568,10 @@ class App:
             devin_bypass_policy=self._settings.devin_bypass_policy,
             notification_sound_policy=self._settings.notification_sound_policy,
             pane_headers_policy=self._settings.pane_headers_policy,
+            codex_default_model=self._settings.codex_default_model,
+            devin_default_model=self._settings.devin_default_model,
+            codex_model_suggestions=self._codex_model_suggestions(),
+            devin_model_suggestions=self._devin_model_suggestions(),
             on_layout_policy=set_layout,
             on_yolo_policy=set_yolo,
             on_update_policy=set_update,
@@ -6556,12 +6583,71 @@ class App:
             on_devin_bypass_policy=set_devin_bypass,
             on_notification_sound_policy=set_notification_sound,
             on_pane_headers_policy=set_pane_headers,
+            on_codex_default_model=set_codex_model,
+            on_devin_default_model=set_devin_model,
         )
         self._open_full_sidebar_modal(modal, self._close_options_modal)
 
     def _on_button_bar_expanded(self, expanded: bool) -> None:
         """Take More's second row from Running, not every weighted section."""
         self._sidebar.set_bottom_row_debt(1 if expanded else 0)
+
+    def _codex_model_suggestions(self) -> tuple[str, ...]:
+        suggestions: list[str] = []
+        config = getattr(self, "_config", None)
+        codex_home = (
+            config.resolved_codex_home()
+            if config is not None
+            else Path.home() / ".codex"
+        )
+        try:
+            config_toml = codex_home / "config.toml"
+            if config_toml.is_file():
+                match = re.search(
+                    r'(?m)^\s*model\s*=\s*"([^"]+)"',
+                    config_toml.read_text(encoding="utf-8", errors="ignore"),
+                )
+                if match:
+                    suggestions.append(match.group(1).strip())
+        except OSError:
+            pass
+        try:
+            cache = codex_home / "models_cache.json"
+            if cache.is_file():
+                data = json.loads(cache.read_text(encoding="utf-8", errors="ignore"))
+                for item in data.get("models", ()):
+                    if not isinstance(item, dict):
+                        continue
+                    if item.get("visibility", "list") != "list":
+                        continue
+                    slug = item.get("slug") or item.get("id")
+                    if isinstance(slug, str) and slug.strip() and slug not in suggestions:
+                        suggestions.append(slug.strip())
+                    if len(suggestions) >= 8:
+                        break
+        except (OSError, ValueError, TypeError):
+            pass
+        return tuple(suggestions)
+
+    def _devin_model_suggestions(self) -> tuple[str, ...]:
+        suggestions: list[str] = []
+        try:
+            cfg = Path.home() / ".config" / "devin" / "config.json"
+            if cfg.is_file():
+                data = json.loads(cfg.read_text(encoding="utf-8", errors="ignore"))
+                agent = data.get("agent", {})
+                if isinstance(agent, dict):
+                    model = agent.get("model")
+                    if isinstance(model, str) and model.strip():
+                        suggestions.append(model.strip())
+                    preferred = agent.get("preferred_family_models", {})
+                    if isinstance(preferred, dict):
+                        for value in preferred.values():
+                            if isinstance(value, str) and value.strip() and value not in suggestions:
+                                suggestions.append(value.strip())
+        except (OSError, ValueError, TypeError):
+            pass
+        return tuple(suggestions[:8])
 
     def _close_options_modal(self) -> None:
         self._close_full_sidebar_modal()

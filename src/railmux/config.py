@@ -17,6 +17,7 @@ from railmux.setting_contracts import (
     HISTORY_MIN_LINES,
     bounds_for,
     choices_for,
+    validate_default_model,
 )
 from railmux.modes import DEFAULT_MODE_REGISTRY
 from railmux.provider_paths import provider_path
@@ -44,6 +45,8 @@ class Config:
     devin_history: str = "local"
     notification_sound: str = "off"
     pane_headers: str = "auto"
+    codex_default_model: str = ""
+    devin_default_model: str = ""
     hidden_modes: tuple[str, ...] = ()
 
     @property
@@ -93,6 +96,18 @@ def _string(table: dict[str, Any], key: str, default: str, label: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ConfigError(f"{label} must be a non-empty string")
     return value
+
+
+def _optional_model(table: dict[str, Any], label: str) -> str:
+    if "default_model" not in table:
+        return ""
+    value = table["default_model"]
+    if not isinstance(value, str):
+        raise ConfigError(f"{label} must be a valid model name or empty string")
+    validated = validate_default_model(value)
+    if validated is None:
+        raise ConfigError(f"{label} must be a valid model name or empty string")
+    return validated
 
 
 def _command(table: dict[str, Any], key: str, default: str, label: str) -> str:
@@ -258,5 +273,7 @@ def load_config(config_path: Path | None = None) -> Config:
         devin_history=devin_history,
         notification_sound=notification_sound,
         pane_headers=pane_headers,
+        codex_default_model=_optional_model(codex, "codex.default_model"),
+        devin_default_model=_optional_model(devin, "devin.default_model"),
         hidden_modes=tuple(key for key in mode_keys if key in hidden_modes),
     )

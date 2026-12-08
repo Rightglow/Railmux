@@ -39,9 +39,11 @@ def build_codex_resume_command(
 
 
 def build_codex_new_command(codex_binary: str, cwd: Path,
-                            *, yolo: bool = False) -> list[str]:
+                            *, yolo: bool = False, model: str = "") -> list[str]:
     """Build the argv to start a fresh Codex session in `cwd`."""
     cmd = [codex_binary]
+    if model:
+        cmd.extend(["-m", model])
     cmd.extend(["-C", str(cwd)])
     if yolo:
         cmd.append(_CODEX_YOLO_FLAG)
