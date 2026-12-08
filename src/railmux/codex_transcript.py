@@ -52,6 +52,11 @@ CODEX_RED = "\033[38;5;1m"
 CODEX_BLUE = "\033[38;5;75m"
 CODEX_CODE = "\033[38;2;166;227;161m"
 CODEX_BOLD_ACCENT = "\033[38;5;211m"
+CODEX_QUOTE_PINK = "\033[38;5;225m"
+CODEX_LIST_BULLET = "\033[38;5;116m"
+CODEX_LIST_NUMBER = "\033[38;5;12m"
+_QUOTE_UNORDERED_RE = re.compile(r"^(\s*)[-*](\s+)(.*)$")
+_QUOTE_ORDERED_RE = re.compile(r"^(\s*)(\d+\.)(\s+)(.*)$")
 
 _PROMPT = f"{BOLD}{DIM}›{RESET}"
 _BULLET = f"{DIM}•{RESET}"
@@ -389,10 +394,12 @@ class _Renderer:
         if not lines:
             return
         width = None if self.width is None else self.width - 2
-        bold_color = (
-            CODEX_BOLD_ACCENT if _has_codex_bold_accent(self.cli_version) else ""
-        )
+        modern = _has_codex_bold_accent(self.cli_version)
+        bold_color = CODEX_BOLD_ACCENT if modern else ""
         heading_style = f"{BOLD}{bold_color}" if bold_color else BOLD
+        quote_color = CODEX_QUOTE_PINK if modern else CODEX_GREEN
+        bullet_prefix = f"{CODEX_LIST_BULLET}•{FG_DEFAULT}" if modern else ""
+        number_style = CODEX_LIST_NUMBER if modern else ""
 
         def inline(value: str, *, bold: bool = False) -> str:
             return _codex_inline(value, bold=bold, bold_color=bold_color)
@@ -405,6 +412,8 @@ class _Renderer:
                 inline=inline,
                 literal=_link_bare_urls,
                 heading_style=heading_style,
+                bullet_prefix=bullet_prefix,
+                number_style=number_style,
             )
         ):
             lead = f"{_BULLET} " if index == 0 else "  "
@@ -414,10 +423,20 @@ class _Renderer:
                 body = line.split(">", 1)[1].lstrip(" ")
                 if body.endswith(RESET):
                     body = body[:-len(RESET)]
-                body = body.replace(FG_DEFAULT, CODEX_GREEN)
+                if modern:
+                    bullet = _QUOTE_UNORDERED_RE.match(body)
+                    if bullet:
+                        b_indent, b_space, b_rest = bullet.groups()
+                        body = f"{b_indent}{bullet_prefix}{b_space}{b_rest}"
+                    else:
+                        ordered = _QUOTE_ORDERED_RE.match(body)
+                        if ordered:
+                            o_indent, o_marker, o_space, o_rest = ordered.groups()
+                            body = f"{o_indent}{number_style}{o_marker}{FG_DEFAULT}{o_space}{o_rest}"
+                body = body.replace(FG_DEFAULT, quote_color)
                 inner = None if width is None else width - 2
                 for part in _wrap_rows([body], inner, 0):
-                    rows.append(f"{lead}{CODEX_GREEN}> {part}{RESET}")
+                    rows.append(f"{lead}{quote_color}> {part}{RESET}")
                     lead = "  "
                 continue
             rows.extend(_wrap_rows([lead + line], self.width, 2))

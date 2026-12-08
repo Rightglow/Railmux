@@ -2965,6 +2965,68 @@ def test_codex_pinned_prompt_matches_rejects_short_literal_ellipsis_prefix():
     assert server._codex_pinned_prompt_matches("› 我看完了…", "我看完了…", 108)
 
 
+def test_codex_local_history_deduplicates_bullet_style_mismatch_at_seam(
+    monkeypatch, tmp_path,
+):
+    server = fast_display_server
+    session_id = "019fc7c1-a27c-7ae0-9937-7570552a112a"
+    path = tmp_path / f"rollout-2026-08-04T02-49-33-{session_id}.jsonl"
+    width = 96
+    # Pre-0.167 transcript emits `- ` bullets while live Codex TUI draws `• `.
+    answer = (
+        "Summary header line before the list.\n\n"
+        "2. New subclasses:\n"
+        "- `tensorrt_llm/visual_gen/streaming.py` (+232)\n"
+        "  - `StreamingVisualGen(VisualGen)`: public streaming entrypoint exposing open_session() /\n"
+        "    open_session_async() with StreamingDiffusionRemoteClient.\n"
+        "  - `_StreamingVisualGenResult`: wraps worker busy error as EngineBusy.\n"
+        "- `tensorrt_llm/visual_gen/streaming_args.py` (+70)\n"
+        "  - `StreamingVisualGenArgs`: adds session_config."
+    )
+    records = [
+        {"type": "session_meta", "payload": {"cwd": "/w", "cli_version": "0.162.1"}},
+        {"type": "event_msg", "payload": {"type": "item_completed", "item": {
+            "type": "UserMessage", "content": [{"type": "text", "text": "Summarize the PR changes"}],
+        }}},
+        {"type": "event_msg", "payload": {"type": "item_completed", "item": {
+            "type": "AgentMessage", "content": [{"type": "Text", "text": answer}],
+        }}},
+    ]
+    path.write_text("".join(json.dumps(r) + "\n" for r in records))
+    locator = server.tmux_server.encode_transcript_source("codex", session_id, path)
+    assert locator is not None
+
+    screen = "\n".join([
+        "› Summarize the PR changes",
+        "  • tensorrt_llm/visual_gen/streaming.py (+232)",
+        "      • StreamingVisualGen(VisualGen): public streaming entrypoint exposing open_session() /",
+        "        open_session_async() with StreamingDiffusionRemoteClient.",
+        "      • _StreamingVisualGenResult: wraps worker busy error as EngineBusy.",
+        "  • tensorrt_llm/visual_gen/streaming_args.py (+70)",
+        "      • StreamingVisualGenArgs: adds session_config.",
+        "",
+        "› ",
+    ])
+    monkeypatch.setattr(
+        subprocess, "check_output", lambda *_a, **_kw: screen.encode(),
+    )
+    pane = server._PaneGeometry(
+        "%8", 31, 0, width, 9, mouse_forwardable=True, alternate_on=True,
+        transcript_source=locator, transcript_backed=True,
+        transcript_provider="codex", codex_history_policy="local",
+    )
+    pyte = server._extended_pyte(__import__("pyte"))
+    deep = server._capture_pane_history(pyte, pane, 2, 400)
+    assert deep is not None
+    visible = [server._OVERLAP_STYLE_RE.sub(b"", row).decode().strip() for row in deep.lines]
+    assert sum("tensorrt_llm/visual_gen/streaming.py" in row for row in visible) == 1
+    assert sum("StreamingVisualGen(VisualGen)" in row for row in visible) == 1
+    # Flags and negative numbers must not be normalized as bullets.
+    assert server._overlap_text(b"  --visual_gen_streaming") == "--visual_gen_streaming"
+    assert server._overlap_text(b"  -12.5%") == "-12.5%"
+    assert server._overlap_text(b"  - item") == server._overlap_text("  • item".encode())
+
+
 @pytest.mark.parametrize("layout", ["shared_boundary", "shifted_boundary", "native"])
 def test_codex_local_history_stitches_rewrapped_table_links(monkeypatch, tmp_path, layout):
     server = fast_display_server

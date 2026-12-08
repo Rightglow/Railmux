@@ -8,6 +8,9 @@ from railmux.codex_transcript import (
     CODEX_BOLD_ACCENT,
     CODEX_CODE,
     CODEX_GREEN,
+    CODEX_LIST_BULLET,
+    CODEX_LIST_NUMBER,
+    CODEX_QUOTE_PINK,
     render_codex_native,
 )
 from railmux.transcript import CLAUDE_ACCENT, UNDERLINE
@@ -222,8 +225,14 @@ def test_codex_inline_code_and_quote_use_codex_colors_not_claude_purple() -> Non
         {"type": "session_meta", "payload": {"cwd": "/w", "cli_version": "0.167.0"}},
         _agent(
             "# Section\n\n"
-            "- **PR `#21831` Review**：see `codex_transcript.py` and [docs](https://example.com/a)\n\n"
-            "> quoted `code` stays green\n\n"
+            "- **PR `#21831` Review**：see `codex_transcript.py` and [docs](https://example.com/a)\n"
+            "1. ordered item\n\n"
+            "> quoted `code` stays pink\n"
+            "> 1. quoted numbered\n\n"
+            "```diff\n"
+            "- untouched fenced minus\n"
+            "1. untouched fenced number\n"
+            "```\n\n"
             "| File | Note |\n"
             "| --- | --- |\n"
             "| `app.py` | ok |"
@@ -242,20 +251,30 @@ def test_codex_inline_code_and_quote_use_codex_colors_not_claude_purple() -> Non
         f"\033[1m{CODEX_BOLD_ACCENT} Review\033[22m\033[39m"
     ) in projected
     assert f"{UNDERLINE}{CODEX_BLUE}\033]8;;https://example.com/a\033\\" in projected
-    assert f"{CODEX_GREEN}> quoted {CODEX_CODE}code{CODEX_GREEN} stays green\033[0m" in projected
+    assert f"{CODEX_LIST_BULLET}•\033[39m " in projected
+    assert f"{CODEX_LIST_NUMBER}1.\033[39m ordered item" in projected
+    assert (
+        f"{CODEX_QUOTE_PINK}> quoted {CODEX_CODE}code{CODEX_QUOTE_PINK} stays pink\033[0m"
+    ) in projected
+    assert (
+        f"{CODEX_QUOTE_PINK}> {CODEX_LIST_NUMBER}1.{CODEX_QUOTE_PINK} quoted numbered\033[0m"
+    ) in projected
+    assert "  - untouched fenced minus" in projected
+    assert "  1. untouched fenced number" in projected
 
     rows, _dropped, _total = _wrap_transcript_rows(
         _extended_pyte(__import__("pyte")), projected, 70
     )
     joined = b"\n".join(rows)
     assert CODEX_CODE.encode() in joined
+    assert CODEX_QUOTE_PINK.encode() in joined
     assert CLAUDE_ACCENT.encode() not in joined
 
 
 def test_codex_pre_0167_keeps_plain_bold_while_using_codex_code_green() -> None:
     records = [
         {"type": "session_meta", "payload": {"cwd": "/w", "cli_version": "0.162.1"}},
-        _agent("**Heading** with `inline_code`"),
+        _agent("**Heading** with `inline_code`\n\n- legacy item\n1. legacy num\n\n> quoted `code` stays green"),
     ]
     projected = "".join(
         render_codex_native([json.dumps(r, ensure_ascii=False) + "\n" for r in records], width=60)
@@ -263,5 +282,10 @@ def test_codex_pre_0167_keeps_plain_bold_while_using_codex_code_green() -> None:
 
     assert CLAUDE_ACCENT not in projected
     assert CODEX_BOLD_ACCENT not in projected
+    assert CODEX_QUOTE_PINK not in projected
+    assert CODEX_LIST_BULLET not in projected
+    assert CODEX_LIST_NUMBER not in projected
     assert "\033[1mHeading\033[22m" in projected
     assert f"{CODEX_CODE}inline_code\033[39m" in projected
+    assert "  - legacy item" in projected
+    assert f"{CODEX_GREEN}> quoted {CODEX_CODE}code{CODEX_GREEN} stays green\033[0m" in projected

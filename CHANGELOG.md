@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.3.dev5] - 2026-12-08
+
+### Fixed
+
+- Fix Codex Local history seam stitching duplicating unordered list items
+  above the first non-bullet anchor when the transcript renders `- ` while
+  live Codex TUI renders `• `: `_overlap_text()` now normalizes leading
+  unordered list bullets (`-`, `*`, `•`, `◦`, `▪` followed by whitespace)
+  without touching flags or negative numbers and while preserving exact
+  character counts for `_clip_overlap_row()`.
+- Align Codex `0.167+` Local history Markdown colors with live Codex TUI
+  (gated on `session_meta.cli_version >= (0, 167)`, leaving pre-0.167 Codex
+  and Claude Code unchanged): render blockquotes (`> ...`) in pink
+  (`CODEX_QUOTE_PINK`, `38;5;225`) instead of green, render unordered list
+  markers as cyan bullets (`CODEX_LIST_BULLET`, `38;5;116` `•`) with hanging
+  indent preserved in `_LIST_HANG_RE`, and render ordered list numbers in
+  bright blue (`CODEX_LIST_NUMBER`, `38;5;12`, including inside blockquotes)
+  while leaving fenced code blocks untouched.
+
+This release uses SSH display protocol v19, compatible with Railmux 0.5.1 and 0.5.2.
+
 ## [0.5.3.dev4] - 2026-12-07
 
 ### Fixed

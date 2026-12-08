@@ -17,7 +17,7 @@ _HIGHLIGHTS = {
     "0.5.3": (
         "Fix Windows status-bar click lease upgrades (v9/v10 to v13), widen the bottom-left «/» target, and keep status clicks live during streaming.",
         "Speed up native Windows wheel scrolling (Native and Local history) and forward Notification sound bells cleanly.",
-        "Fix Codex Local history colors, gray-background pinned prompts, and wrapped pinned-prompt seam deduplication; fix Devin Resume deferred and Command Palette mode filtering.",
+        "Fix Codex Local history colors (pink blockquotes, cyan bullets, blue list numbers, green code, gray pinned prompts) and seam deduplication; fix Devin Resume deferred and Command Palette filtering.",
     ),
     "0.5.2": (
         "Press F9 or click «/» at bottom-left to toggle only the sidebar (keeps splits) with auto agent pane headers.",

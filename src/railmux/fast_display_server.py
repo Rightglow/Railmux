@@ -1957,6 +1957,7 @@ _LINK_END = b"\033]8;;\033\\"
 _OVERLAP_STYLE_RE = re.compile(
     rb"\x1b\[[0-9;]*m|\x1b\]8;;[^\x1b]*\x1b\\")
 _OVERLAP_SPACE_RE = re.compile(r"\s+")
+_OVERLAP_BULLET_RE = re.compile(r"^(\s*(?:[-*•◦▪](?=\s)\s*)+)")
 _OVERLAP_ROW_TOKEN_RE = re.compile(_OVERLAP_STYLE_RE.pattern.decode("ascii") + r"|\s+|.")
 _OVERLAP_ANCHOR_CHARS = 12
 _OVERLAP_SINGLE_ANCHOR_CHARS = 24
@@ -1969,8 +1970,16 @@ def _overlap_text(row: bytes) -> str:
 
     The transcript and the provider wrap and indent the same message
     differently, so only the whitespace-free character stream is comparable.
+    Leading unordered list bullets (``-``, ``*``, ``•``) are normalized so
+    bullet-only differences do not break seam walk-back while preserving exact
+    character counts for ``_clip_overlap_row()``.
     """
     text = _OVERLAP_STYLE_RE.sub(b"", row).decode("utf-8", errors="replace")
+    text = _OVERLAP_BULLET_RE.sub(
+        lambda match: "•" * sum(not char.isspace() for char in match.group(0)),
+        text,
+        count=1,
+    )
     return _OVERLAP_SPACE_RE.sub("", text)
 
 

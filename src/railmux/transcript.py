@@ -244,7 +244,9 @@ _MD_INLINE_RE = re.compile(
 _MD_TABLE_SEPARATOR_RE = re.compile(
     r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
 _MD_TABLE_CELL_SPLIT_RE = re.compile(r"(?<!\\)\|")
-_LIST_HANG_RE = re.compile(r" *(?:(?:[-*+]|\d+[.)]) +)?")
+_LIST_HANG_RE = re.compile(r" *(?:(?:[-*+•]|\d+[.)]) +)?")
+_MD_UNORDERED_LIST_RE = re.compile(r"^(\s*)[-*](\s+)(.*)$")
+_MD_ORDERED_LIST_RE = re.compile(r"^(\s*)(\d+\.)(\s+)(.*)$")
 # Zero-width escapes Railmux emits itself: SGR styles and OSC 8 links.
 _ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*m|\x1b\]8;;[^\x1b]*\x1b\\")
 _WRAP_TOKEN_RE = re.compile(
@@ -655,6 +657,8 @@ def _markdown_lines(
     inline=None,
     literal=None,
     heading_style: str = BOLD,
+    bullet_prefix: str = "",
+    number_style: str = "",
 ) -> list[str]:
     """Approximate Claude Code's markdown rendering for sanitized text lines.
 
@@ -695,6 +699,20 @@ def _markdown_lines(
             if index < len(lines) and lines[index].strip():
                 rendered.append("")
             continue
+        if bullet_prefix:
+            bullet = _MD_UNORDERED_LIST_RE.match(line)
+            if bullet:
+                indent, space, rest = bullet.groups()
+                rendered.append(f"{indent}{bullet_prefix}{space}{inline(rest)}{RESET}")
+                continue
+        if number_style:
+            ordered = _MD_ORDERED_LIST_RE.match(line)
+            if ordered:
+                indent, marker, space, rest = ordered.groups()
+                rendered.append(
+                    f"{indent}{number_style}{marker}{FG_DEFAULT}{space}{inline(rest)}{RESET}"
+                )
+                continue
         styled = inline(line)
         rendered.append(styled + RESET if styled != line else line)
     return rendered
