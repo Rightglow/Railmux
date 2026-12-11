@@ -90,6 +90,7 @@ from railmux.fast_display_protocol import (
 from railmux.fast_display_history import (
     HistoryCaptureJob,
     HistoryCaptureWorker,
+    _codex_prompt,
     codex_prompt_before,
     render_codex_prompt,
 )
@@ -1675,17 +1676,28 @@ def _wrap_transcript_rows(
     row = bytearray(b"\033[0m")
     column = 0
     active: list[bytes] = []
+    row_bg = b""
     link = b""
     dropped = False
     total_rows = 0
 
     def finish() -> None:
-        nonlocal row, column, dropped, total_rows
+        nonlocal row, column, dropped, total_rows, row_bg
         total_rows += 1
         if len(rows) == rows.maxlen:
             dropped = True
-        rows.append(bytes(row) + (_LINK_END if link else b"") + b"\033[0m")
+        if row_bg and 0 < column < width:
+            if link:
+                row.extend(_LINK_END)
+            row.extend(row_bg + b" " * (width - column))
+            rows.append(bytes(row) + b"\033[0m")
+        else:
+            rows.append(bytes(row) + (_LINK_END if link else b"") + b"\033[0m")
         row = bytearray(b"\033[0m" + b"".join(active) + link)
+        row_bg = b""
+        for code in active:
+            if code.startswith((b"\033[48;", b"\x1b[48;")):
+                row_bg = code
         column = 0
 
     for match in re.finditer(
@@ -1714,9 +1726,16 @@ def _wrap_transcript_rows(
                 active.clear()
                 remaining = params[reset_at + 1 :]
                 if remaining:
-                    active.append(f"\033[{';'.join(remaining)}m".encode("ascii"))
+                    rebuilt = f"\033[{';'.join(remaining)}m".encode("ascii")
+                    active.append(rebuilt)
+                    if column == 0 and remaining[0] == "48":
+                        row_bg = rebuilt
             else:
                 active.append(encoded)
+                if column == 0 and params and params[0] == "48":
+                    row_bg = encoded
+                elif params and params[0] == "49":
+                    row_bg = b""
             row.extend(encoded)
             continue
         for char in token:
@@ -2075,23 +2094,23 @@ def _transcript_screen_seam(
         if wrapped is not None:
             return wrapped
     screen_offset = 0
-    # (screen row, transcript position, anchor length, implied screen start)
-    anchors: list[tuple[int, int, int, int]] = []
+    # (screen row, transcript position, anchor length, implied screen start, screen offset)
+    anchors: list[tuple[int, int, int, int, int]] = []
     for index, text in enumerate(screen_texts):
         if len(text) >= _OVERLAP_ANCHOR_CHARS and haystack.count(text) == 1:
             position = haystack.index(text)
             anchors.append(
-                (index, position, len(text), position - screen_offset))
+                (index, position, len(text), position - screen_offset, screen_offset))
         screen_offset += len(text)
     if not anchors:
         return _TranscriptSeam(total)
 
-    def agreeing(anchor: tuple[int, int, int, int]) -> list:
-        # Allow small rendering differences (list numbering, bullets).
-        tolerance = 16 + abs(anchor[3]) // 20
+    def agreeing(anchor: tuple[int, int, int, int, int]) -> list:
+        # Allow small rendering differences proportional to the on-screen span
+        # between the two anchors, never to the haystack window offset.
         return [
             other for other in anchors
-            if abs(other[3] - anchor[3]) <= tolerance
+            if abs(other[3] - anchor[3]) <= 16 + abs(other[4] - anchor[4]) // 20
         ]
 
     group = max(
@@ -2102,13 +2121,50 @@ def _transcript_screen_seam(
         len(anchors) > 1 or group[0][2] < _OVERLAP_SINGLE_ANCHOR_CHARS
     ):
         return _TranscriptSeam(total)
-    index, start, _length, _implied = min(group)
-    for text in reversed(screen_texts[:index]):
+    index, start, _length, _implied, _soff = min(group)
+    unmatched_index = index
+    for row_idx in range(index - 1, -1, -1):
+        text = screen_texts[row_idx]
         if not text:
+            unmatched_index = row_idx
             continue
         if start < len(text) or haystack[start - len(text):start] != text:
             break
         start -= len(text)
+        unmatched_index = row_idx
+    if unmatched_index > 0:
+        unmatched_rows = [row for row in screen_texts[:unmatched_index] if row]
+        if unmatched_rows:
+            # Handle a live 2-column table row whose trailing cell matches the
+            # transcript's vertical-table card immediately before the anchor.
+            last_unmatched = unmatched_rows[-1]
+            max_suffix = min(len(last_unmatched), start)
+            suffix_len = 0
+            while (
+                suffix_len < max_suffix
+                and haystack[start - suffix_len - 1] == last_unmatched[len(last_unmatched) - suffix_len - 1]
+            ):
+                suffix_len += 1
+            if suffix_len >= _OVERLAP_ANCHOR_CHARS:
+                start -= suffix_len
+                remaining_prefix = last_unmatched[:-suffix_len]
+                context_rows = unmatched_rows[:-1] + ([remaining_prefix] if remaining_prefix else [])
+                # Walk back across preceding vertical-table `header: value`
+                # rows whose header and value both appear on the live table top.
+                row_pos = bisect_left(row_starts, start)
+                if row_pos == len(row_starts) or row_starts[row_pos] > start:
+                    row_pos -= 1
+                while row_pos >= 0 and parts[row_pos]:
+                    row_slice = haystack[row_starts[row_pos]:start]
+                    if ":" not in row_slice:
+                        break
+                    hdr, val = row_slice.split(":", 1)
+                    if not hdr or not any(hdr in ctx for ctx in context_rows):
+                        break
+                    if val and not any(val in ctx for ctx in context_rows):
+                        break
+                    start = row_starts[row_pos]
+                    row_pos -= 1
     # Keep a whole row that starts before the screen unless the exact overlap
     # above established which characters are safe to deduplicate.
     keep = len(row_starts)
@@ -2171,10 +2227,23 @@ def _codex_screen_has_pinned_prompt(
     skip_kept = _transcript_screen_seam(transcript, screen[1:]).transcript_rows
     if skip_kept == len(transcript):
         return False
-    if kept != len(transcript) and skip_kept != kept:
-        return False
     label = codex_prompt_before(transcript, skip_kept)
-    return bool(label) and _codex_pinned_prompt_matches(first, label, width)
+    if not label or not _codex_pinned_prompt_matches(first, label, width):
+        return False
+    if kept == len(transcript) or skip_kept == kept:
+        return True
+    # Even if a pinned prompt sat close enough to join the body anchor group,
+    # any non-empty transcript body between that prompt and screen[1:] proves
+    # screen[0] is a pinned header rather than a live user turn row.
+    prompt_end = None
+    for idx in range(min(skip_kept, len(transcript)) - 1, -1, -1):
+        prompt = _codex_prompt(transcript, idx)
+        if prompt is not None and prompt[0] <= skip_kept:
+            prompt_end = prompt[0]
+            break
+    if prompt_end is None:
+        return False
+    return any(_overlap_text(row) for row in transcript[prompt_end:skip_kept])
 
 
 _DEVIN_RULE_TOP_RE = re.compile(r"^─{10,}(?: .+ ─+)?$")
@@ -3290,6 +3359,24 @@ def _serve_attached(
     screen_changed = True
     force_keyframe = True
     pty_open = True
+    sync_since: float | None = None
+    sync_bypassed = False
+    sync_max_hold = 0.05
+
+    def synchronized_update_blocked(now: float) -> bool:
+        nonlocal sync_since, sync_bypassed
+        if (2026 << 5) not in screen.mode:
+            sync_since = None
+            sync_bypassed = False
+            return False
+        if sync_bypassed:
+            return False
+        if sync_since is None:
+            sync_since = now
+        if now - sync_since >= sync_max_hold:
+            sync_bypassed = True
+            return False
+        return True
     delivered: _ScreenState | None = None
     pending_packet: bytes | None = None
     pending_offset = 0
@@ -3748,11 +3835,17 @@ def _serve_attached(
                 and pending_offset == 0
                 and screen_changed
                 and now >= next_frame
+                and not synchronized_update_blocked(now)
             ):
                 pending_packet = None
                 pending_state = None
                 schedule_latest_update(now)
-            elif pending_packet is None and not control_packets and now >= next_frame:
+            elif (
+                pending_packet is None
+                and not control_packets
+                and now >= next_frame
+                and not synchronized_update_blocked(now)
+            ):
                 schedule_latest_update(now)
         if input_closed:
             return 0

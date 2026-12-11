@@ -11,6 +11,7 @@ from railmux.codex_transcript import (
     CODEX_LIST_BULLET,
     CODEX_LIST_NUMBER,
     CODEX_QUOTE_PINK,
+    CODEX_USER_BG,
     render_codex_native,
 )
 from railmux.transcript import CLAUDE_ACCENT, UNDERLINE
@@ -289,3 +290,26 @@ def test_codex_pre_0167_keeps_plain_bold_while_using_codex_code_green() -> None:
     assert f"{CODEX_CODE}inline_code\033[39m" in projected
     assert "  - legacy item" in projected
     assert f"{CODEX_GREEN}> quoted {CODEX_CODE}code{CODEX_GREEN} stays green\033[0m" in projected
+
+
+def test_codex_user_messages_render_with_gray_background_and_full_width_padding() -> None:
+    from railmux.fast_display_server import _extended_pyte, _wrap_transcript_rows
+
+    records = [
+        {"type": "session_meta", "payload": {"cwd": "/w", "cli_version": "0.167.0"}},
+        _user("Check https://example.com/a please\nSecond line"),
+    ]
+    projected = "".join(
+        render_codex_native([json.dumps(r, ensure_ascii=False) + "\n" for r in records], width=60)
+    )
+    assert f"{CODEX_USER_BG}\033[1m\033[2m›\033[22m Check " in projected
+    assert f"{CODEX_USER_BG}  Second line\033[0m" in projected
+
+    rows, _dropped, _total = _wrap_transcript_rows(
+        _extended_pyte(__import__("pyte")), projected, 60
+    )
+    bg_rows = [row for row in rows if CODEX_USER_BG.encode() in row]
+    assert len(bg_rows) == 2
+    for row in bg_rows:
+        plain = _STYLE.sub("", row.decode("utf-8"))
+        assert len(plain) == 60

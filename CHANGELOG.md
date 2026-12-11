@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.3.dev7] - 2026-12-11
+
+### Fixed
+
+- Restore the full-width gray background box (`CODEX_USER_BG`, `48;5;238`) on
+  Codex user-input blocks in Local history (`codex_transcript.py` + full-width
+  background padding in `_wrap_transcript_rows()`), matching live Codex TUI
+  so previous user prompts stand out immediately during scrollback.
+- Fix Codex Local history seam stitching swallowing lines immediately below a
+  pinned prompt in long conversations: `_transcript_screen_seam()` now bounds
+  anchor agreement tolerance by the on-screen distance between anchors instead
+  of the 200-row haystack offset, and `_codex_screen_has_pinned_prompt()`
+  recognizes pinned headers whenever non-empty transcript body rows sit
+  between the prompt and `screen[1:]`.
+- Fix Codex Local history seam walk-back across card-vs-table boundaries:
+  when the live viewport starts at a 2-column Markdown table rendered as
+  `header: value` cards in the transcript, `_transcript_screen_seam()` walks
+  back over the matched cell suffix and card header/value lines instead of
+  cutting mid-sentence and duplicating the first row above the live table.
+- Defer live SSH display frames briefly (capped at 50 ms) while DEC mode 2026
+  synchronized updates are active in `fast_display_server` so bottom status
+  rows such as Codex's `Working (...)` indicator are less likely to tear away
+  mid-repaint.
+
+This release uses SSH display protocol v19, compatible with Railmux 0.5.1 and 0.5.2.
+
 ## [0.5.3.dev6] - 2026-12-08
 
 ### Added

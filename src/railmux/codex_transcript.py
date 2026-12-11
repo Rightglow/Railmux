@@ -55,6 +55,7 @@ CODEX_BOLD_ACCENT = "\033[38;5;211m"
 CODEX_QUOTE_PINK = "\033[38;5;225m"
 CODEX_LIST_BULLET = "\033[38;5;116m"
 CODEX_LIST_NUMBER = "\033[38;5;12m"
+CODEX_USER_BG = "\033[48;5;238m"
 _QUOTE_UNORDERED_RE = re.compile(r"^(\s*)[-*](\s+)(.*)$")
 _QUOTE_ORDERED_RE = re.compile(r"^(\s*)(\d+\.)(\s+)(.*)$")
 
@@ -386,7 +387,13 @@ class _Renderer:
         if not text or text.lstrip().startswith(_CODEX_SYNTHETIC_PREFIXES):
             return
         self.start_turn()
-        self._block(_PROMPT, [_link_bare_urls(line) for line in text.splitlines()])
+        lines = [_link_bare_urls(line) for line in text.splitlines()]
+        if not lines:
+            return
+        marker = f"{BOLD}{DIM}›\033[22m"
+        raw_rows = [f"{marker} {lines[0]}", *(f"  {line}" for line in lines[1:])]
+        wrapped = _wrap_rows(raw_rows, self.width, 2)
+        self._emit([f"{CODEX_USER_BG}{row}{RESET}" for row in wrapped])
 
     def agent(self, text: str) -> None:
         self.flush()

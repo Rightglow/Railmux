@@ -2588,10 +2588,13 @@ def test_transcript_rows_render_live_codex_items_as_codex_tui(tmp_path):
         )
         assert entry is not None
         visible = [
-            fast_display_server._OVERLAP_STYLE_RE.sub(b"", row).decode()
+            fast_display_server._OVERLAP_STYLE_RE.sub(b"", row).decode().rstrip()
             for row in entry.rows
         ]
         assert "› retained question" in visible
+        user_row = entry.rows[visible.index("› retained question")]
+        assert b"\x1b[48;5;238m" in user_row
+        assert len(fast_display_server._OVERLAP_STYLE_RE.sub(b"", user_row).decode()) == 60
         answer = next(row for row in entry.rows if b"docs (" in row)
         assert b"\x1b]8;;https://e.x/a\x1b\\" in answer
     finally:
@@ -2642,7 +2645,7 @@ def test_transcript_rows_join_earlier_codex_rollout_segments(tmp_path):
 
     assert entry is not None
     visible = [
-        fast_display_server._OVERLAP_STYLE_RE.sub(b"", row).decode()
+        fast_display_server._OVERLAP_STYLE_RE.sub(b"", row).decode().rstrip()
         for row in entry.rows
     ]
     assert visible.index("› first segment") < visible.index("› newest")
@@ -3356,3 +3359,137 @@ def test_osc_color_query_responder_answers_bel_st_and_split_chunks():
         b"\033]10;rgb:ffff/eeee/dddd\033\\",
         f"\033]11;rgb:{DEFAULT_OSC11_RGB}\033\\".encode("ascii"),
     )
+
+
+def test_codex_local_history_does_not_swallow_lines_below_short_turn_pinned_prompt(
+    monkeypatch, tmp_path,
+):
+    server = fast_display_server
+    session_id = "01a255bb-4e83-7811-83fa-ed275c704839"
+    path = tmp_path / f"rollout-2026-12-08T12-57-48-{session_id}.jsonl"
+    width = 120
+    earlier = "\n".join(
+        f"Earlier historical analysis paragraph number {i:03d} with unique details."
+        for i in range(180)
+    )
+    prompt_text = "那听起来这三点都暂停了？还有别的可以借鉴的点吗？"
+    reply = (
+        "3.3 先等 E2E case，3.1 暂不单独做。\n\n"
+        "从 slides 里还有三点可以借鉴：\n\n"
+        "1. 把内存优化换算成实际可用的配置。AgentX 第 9 页把省下的内存对应到更大 batch。\n"
+        "   VisualGen 也可以这么报：VAE 优化省了 4 GB 后能否关掉 CPU offload，或者多跑一档分辨率。\n\n"
+        "2. 把同样的工作做得更快和改变生成配方后更快分别报告。Speculative decoding 的 acceptance length 会改变计算量。\n\n"
+        "3. 给同一个 workload 保留两种有明确用途的 recipe，分别面向吞吐与低延迟场景。"
+    )
+    records = [
+        {"type": "session_meta", "payload": {"cwd": "/w", "cli_version": "0.166.0"}},
+        {"type": "event_msg", "payload": {"type": "item_completed", "item": {
+            "type": "UserMessage", "content": [{"type": "text", "text": "Earlier prompt"}],
+        }}},
+        {"type": "event_msg", "payload": {"type": "item_completed", "item": {
+            "type": "AgentMessage", "content": [{"type": "Text", "text": earlier}],
+        }}},
+        {"type": "event_msg", "payload": {"type": "item_completed", "item": {
+            "type": "UserMessage", "content": [{"type": "text", "text": prompt_text}],
+        }}},
+        {"type": "event_msg", "payload": {"type": "item_completed", "item": {
+            "type": "AgentMessage", "content": [{"type": "Text", "text": reply}],
+        }}},
+    ]
+    path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records))
+    locator = server.tmux_server.encode_transcript_source("codex", session_id, path)
+    assert locator is not None
+
+    screen = "\n".join([
+        f"\033[1;2;48;5;8m› \033[0;48;5;8m{prompt_text}\033[0m",
+        "   VisualGen 也可以这么报：VAE 优化省了 4 GB 后能否关掉 CPU offload，或者多跑一档分辨率。",
+        "",
+        "  2. 把同样的工作做得更快和改变生成配方后更快分别报告。Speculative decoding 的 acceptance length 会改变计算量。",
+        "",
+        "  3. 给同一个 workload 保留两种有明确用途的 recipe，分别面向吞吐与低延迟场景。",
+        "",
+        "› ",
+    ])
+    monkeypatch.setattr(subprocess, "check_output", lambda *_a, **_kw: screen.encode())
+    pane = server._PaneGeometry(
+        "%8", 31, 0, width, 8, mouse_forwardable=True, alternate_on=True,
+        transcript_source=locator, transcript_backed=True,
+        transcript_provider="codex", codex_history_policy="local",
+    )
+    pyte = server._extended_pyte(__import__("pyte"))
+    deep = server._capture_pane_history(pyte, pane, 2, 400)
+    assert deep is not None
+    visible = [server._OVERLAP_STYLE_RE.sub(b"", row).decode().strip() for row in deep.lines]
+    assert any("1. 把内存优化换算成实际可用的配置" in row for row in visible)
+    assert any("从 slides 里还有三点可以借鉴" in row for row in visible)
+    assert sum(row == f"› {prompt_text}" for row in visible) == 1
+
+
+def test_codex_local_history_walks_back_across_vertical_table_card_at_live_table_seam(
+    monkeypatch, tmp_path,
+):
+    server = fast_display_server
+    session_id = "01a255bb-4e83-7811-83fa-ed275c704840"
+    path = tmp_path / f"rollout-2026-12-11T02-01-00-{session_id}.jsonl"
+    width = 108
+    reply = (
+        "可以现在开始。SeaCache 的通用 H3 接入建议基于最新 main。\n\n"
+        "| 谁的工作 | 截至 12 月 11 日的状态 |\n"
+        "| --- | --- |\n"
+        "| Yiyun | H3 已正式迁到 Modeling V2，SM100 的通用融合也已合入。专门的 SM100 FP8 融合还是 draft，"
+        "Attention runtime 也在继续重构。这些改动有交叉，但 SeaCache 可以接在更外层的 DiT block stack。"
+        " [V2 #23013](https://github.com/NVIDIA/TensorRT-LLM/pull/23013) · "
+        "[通用融合 #23284](https://github.com/NVIDIA/TensorRT-LLM/pull/23284) · "
+        "[FP8 #23571](https://github.com/NVIDIA/TensorRT-LLM/pull/23571) · "
+        "[Runtime #23713](https://github.com/NVIDIA/TensorRT-LLM/pull/23713) |\n"
+        "| Kanghwan | 预量化 FP8/NVFP4 checkpoint loader 已合入。Rubin 优化配方的 #23652 仍是 draft，"
+        "目前和 main 有冲突。PR 记录了单卡 B200 测试，SM107 和多卡测试仍待完成。 |\n\n"
+        "接入可以分两步做。\n\n"
+        "1. 在 main 上做单卡 EarlyTop8 原型。复用现有 SeaCacheController 并在共享 DiT stack 边界复用 residual。"
+    )
+    records = [
+        {"type": "session_meta", "payload": {"cwd": "/w", "cli_version": "0.167.0"}},
+        {"type": "event_msg", "payload": {"type": "item_completed", "item": {
+            "type": "UserMessage", "content": [{"type": "text", "text": "Need to wait for V2 PRs?"}],
+        }}},
+        {"type": "event_msg", "payload": {"type": "item_completed", "item": {
+            "type": "AgentMessage", "content": [{"type": "Text", "text": reply}],
+        }}},
+    ]
+    path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records))
+    locator = server.tmux_server.encode_transcript_source("codex", session_id, path)
+    assert locator is not None
+
+    screen = "\n".join([
+        "\033[1;2;48;5;238m› \033[0;48;5;238mNeed to wait for V2 PRs?\033[0m",
+        "   谁的工作    截至 12 月 11 日的状态",
+        "  ━━━━━━━━━━  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━",
+        "   Yiyun       H3 已正式迁到 Modeling V2，SM100 的通用融合也已合入。专门的 SM100 FP8 融合还是 draft，",
+        "               Attention runtime 也在继续重构。这些改动有交叉，但 SeaCache 可以接在更外层的 DiT block",
+        "               stack。 V2 #23013 (https://github.com/NVIDIA/TensorRT-LLM/pull/23013) · 通用融合 #23284",
+        "               (https://github.com/NVIDIA/TensorRT-LLM/pull/23284) · FP8 #23571 (https://github.com/NVIDIA/",
+        "               TensorRT-LLM/pull/23571) · Runtime #23713 (https://github.com/NVIDIA/TensorRT-LLM/pull/23713)",
+        "  ──────────  ──────────────────────────────────────────────────────────────────────",
+        "   Kanghwan    预量化 FP8/NVFP4 checkpoint loader 已合入。Rubin 优化配方的 #23652 仍是 draft，",
+        "               目前和 main 有冲突。PR 记录了单卡 B200 测试，SM107 和多卡测试仍待完成。",
+        "",
+        "  接入可以分两步做。",
+        "",
+        "  1. 在 main 上做单卡 EarlyTop8 原型。复用现有 SeaCacheController 并在共享 DiT stack 边界复用 residual。",
+        "",
+        "› ",
+    ])
+    monkeypatch.setattr(subprocess, "check_output", lambda *_a, **_kw: screen.encode())
+    pane = server._PaneGeometry(
+        "%8", 31, 0, width, 17, mouse_forwardable=True, alternate_on=True,
+        transcript_source=locator, transcript_backed=True,
+        transcript_provider="codex", codex_history_policy="local",
+    )
+    pyte = server._extended_pyte(__import__("pyte"))
+    deep = server._capture_pane_history(pyte, pane, 2, 400)
+    assert deep is not None
+    visible = [server._OVERLAP_STYLE_RE.sub(b"", row).decode().strip() for row in deep.lines]
+    assert not any(row.startswith("谁的工作:") for row in visible)
+    assert not any(row.startswith("截至 12 月 11 日的状态:") for row in visible)
+    assert sum("SeaCache 可以接在更外层的 DiT block" in row for row in visible) == 1
+    assert any("可以现在开始。SeaCache 的通用 H3 接入建议基于最新 main。" in row for row in visible)
