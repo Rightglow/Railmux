@@ -3497,3 +3497,69 @@ def test_codex_local_history_walks_back_across_vertical_table_card_at_live_table
     assert not any(row.startswith("截至 12 月 11 日的状态:") for row in visible)
     assert sum("SeaCache 可以接在更外层的 DiT block" in row for row in visible) == 1
     assert any("可以现在开始。SeaCache 的通用 H3 接入建议基于最新 main。" in row for row in visible)
+
+
+def test_codex_local_history_stitches_wide_table_records_after_small_grid(monkeypatch, tmp_path):
+    server = fast_display_server
+    session_id = "01a255bb-4e83-7811-83fa-ed275c704840"
+    path = tmp_path / f"rollout-2026-12-11T02-01-00-{session_id}.jsonl"
+    width = 108
+    prompt = "Please summarize the reviews."
+    url = "https://example.test/reviews/"
+    records = [
+        ("Alpha", "Audit the renderer in the managed terminal session.",
+         "Keeps the established native configuration intact.",
+         "The changes apply to the history projection only.",
+         "Alpha is ready for the final validation pass."),
+        ("Bravo", "Check clipped rows and preserve the saved history.",
+         "Uses the existing compatibility rules for capture.",
+         "The current screen begins midway through this record.",
+         "Bravo is waiting for the integration run to finish."),
+        ("Charlie", "Compare styled links across both history sources.",
+         "Works with the ordinary review table shown above.",
+         "Live terminal output continues independently.",
+         "Charlie has passed the terminal replay checks."),
+    ]
+    labels = ("Review", "Summary", "Compatibility", "Impact", "Status")
+    answer = [
+        "Here are the results.", "", "| Owner | Queue |", "| --- | --- |",
+        "| Morgan | Open |", "", "| " + " | ".join(labels) + " |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    for name, *fields in records:
+        answer.append("| " + " | ".join([f"[{name}]({url}{name.lower()})", *fields]) + " |")
+    lines = [{"type": "session_meta", "payload": {"cli_version": "0.167.0"}}]
+    for kind, content in (("UserMessage", prompt), ("AgentMessage", "\n".join(answer))):
+        lines.append({"type": "event_msg", "payload": {"type": "item_completed", "item": {
+            "type": kind, "content": [{"type": "text", "text": content}],
+        }}})
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines))
+    locator = server.tmux_server.encode_transcript_source("codex", session_id, path)
+    assert locator is not None
+
+    live = [f"› {prompt}"]
+    live.extend(f"   {label:13}  {value}" for label, value in zip(labels[-2:], records[1][-2:]))
+    live.append("  " + "─" * (width - 2))
+    name, *fields = records[-1]
+    live.extend(
+        f"   {label:13}  {value}"
+        for label, value in zip(labels, [f"{name} ({url}{name.lower()})", *fields])
+    )
+    live.extend(("", "› "))
+    monkeypatch.setattr(subprocess, "check_output", lambda *_a, **_kw: "\n".join(live).encode())
+    pane = server._PaneGeometry(
+        "%8", 31, 0, width, len(live), mouse_forwardable=True, alternate_on=True,
+        transcript_source=locator, transcript_backed=True,
+        transcript_provider="codex", codex_history_policy="local",
+    )
+    pyte = server._extended_pyte(__import__("pyte"))
+    snapshot = server._capture_pane_history(pyte, pane, 1, 300)
+    assert snapshot is not None and snapshot.transcript_backed
+    visible = [server._OVERLAP_STYLE_RE.sub(b"", row).decode().strip() for row in snapshot.lines]
+    for name, *fields in records:
+        assert sum(f"{name} ({url}{name.lower()})" in row for row in visible) == 1
+        assert all(sum(value in row for row in visible) == 1 for value in fields)
+    assert visible.count(f"› {prompt}") == 1
+    assert sum("━" in row for row in visible) == 1
+    assert any(row.startswith("Morgan") and row.endswith("Open") for row in visible)
+    assert f"\x1b]8;;{url}alpha\x1b\\".encode() in b"".join(snapshot.lines)

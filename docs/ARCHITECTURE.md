@@ -685,6 +685,9 @@ same owned-regular-file rule, within the shared transcript byte budget. Their
 rendering is cached by exact file identity because finished segments do not
 change. Web destinations are kept on wrapped links in prose, tables, and
 literal code rows. OSC 8 carries the full URL on each rendered fragment.
+For Codex 0.167 and later, a cramped table projects as key/value records
+when the grid would fragment too many cells. Matching the live layout lets
+the history splice align when the visible screen begins inside a record.
 
 Before appending Codex's alternate-screen body to the transcript, capture
 checks whether the first row repeats the prompt preceding the matched seam.

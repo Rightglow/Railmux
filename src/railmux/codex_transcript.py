@@ -207,6 +207,113 @@ def _codex_table_column_widths(
     return widths
 
 
+def _codex_table_column_kinds(
+    header: list[str], body: list[list[str]],
+) -> list[str]:
+    """Classify columns using Codex's token length and average cell size."""
+    kinds: list[str] = []
+    for column, title in enumerate(header):
+        header_plain = _STYLE_RE.sub("", title)
+        body_token_count = 0
+        long_body_token_count = 0
+        total_cells = 0
+        total_cell_width = 0
+        for row in body:
+            plain = _STYLE_RE.sub("", row[column])
+            words = plain.split()
+            if words:
+                body_token_count += len(words)
+                long_body_token_count += sum(_visible_width(token) >= 20 for token in words)
+                total_cells += 1
+                total_cell_width += _visible_width(plain)
+        avg_words = (
+            body_token_count / total_cells if total_cells else len(header_plain.split())
+        )
+        avg_width = (
+            total_cell_width / total_cells if total_cells else _visible_width(header_plain)
+        )
+        if long_body_token_count > 0 and long_body_token_count * 2 >= body_token_count:
+            kinds.append("token_heavy")
+        elif avg_words >= 4.0 or avg_width >= 28.0:
+            kinds.append("narrative")
+        else:
+            kinds.append("compact")
+    return kinds
+
+
+def _codex_should_render_records(
+    body: list[list[str]],
+    col_widths: list[int],
+    kinds: list[str],
+) -> bool:
+    """Match codex-rs/tui table_key_value::should_render_records()."""
+    threshold = max(2, (len(body) + 2) // 3) if len(body) > 1 else 1
+    affected = 0
+    for row in body:
+        expansive_cramped = 0
+        for cell, column_width, kind in zip(row, col_widths, kinds):
+            if kind == "compact" or (kind == "token_heavy" and column_width < 12):
+                words = _STYLE_RE.sub("", cell).split()
+                if any(_visible_width(word) > column_width for word in words):
+                    break
+            if kind != "compact":
+                height = len(_wrap_styled(cell, column_width, 0, cjk_breaks=True))
+                expansive_cramped += height >= 4
+                if expansive_cramped >= 2 or (
+                    kind == "narrative" and column_width < 12 and height >= 7
+                ):
+                    break
+        else:
+            continue
+        affected += 1
+        if affected >= threshold:
+            return True
+    return False
+
+
+def _codex_render_table_records(
+    header: list[str],
+    body: list[list[str]],
+    kinds: list[str],
+    width: int,
+    *,
+    header_style: str,
+    sep_style: str,
+    hidden: int,
+) -> list[str]:
+    """Render Codex key/value records, stacking values when labels leave too little room."""
+    header_plains = [_STYLE_RE.sub("", cell) for cell in header]
+    label_width = max((_visible_width(h) for h in header_plains), default=0)
+    min_value_width = 24 if any(kind != "compact" for kind in kinds) else 12
+    aligned = label_width + 3 + min_value_width <= width
+    value_indent = label_width + 3 if aligned else 2
+    value_width = max(1, width - value_indent)
+    rule = f"{sep_style}{'─' * max(1, width)}{RESET}"
+    rendered: list[str] = []
+    for row_idx, row in enumerate(body):
+        for label, value in zip(header_plains, row):
+            wrapped = _close_fragments(
+                _wrap_styled(value, value_width, 0, cjk_breaks=True)
+            ) or [""]
+            if aligned:
+                pad = " " * (label_width - _visible_width(label) + 2)
+                rendered.append(f" {header_style}{label}{RESET}{pad}{wrapped[0]}")
+                wrapped = wrapped[1:]
+            else:
+                label_lines = _wrap_styled(
+                    label, max(1, width - 1), 0, cjk_breaks=True
+                )
+                rendered.extend(f" {header_style}{line}{RESET}" for line in label_lines)
+            rendered.extend(f"{' ' * value_indent}{line}" for line in wrapped)
+        if row_idx + 1 < len(body):
+            rendered.append(rule)
+    if hidden:
+        if rendered:
+            rendered.append(rule)
+        rendered.append(_hidden_rows(hidden))
+    return rendered
+
+
 def _codex_markdown_table(
     lines: list[str],
     width: int,
@@ -214,7 +321,7 @@ def _codex_markdown_table(
     inline,
     modern: bool = False,
 ) -> list[str]:
-    """Render a Markdown table like codex-rs/tui (borderless ━/─ rules)."""
+    """Render a Markdown table like codex-rs/tui (borderless ━/─ grid or records)."""
     header = [inline(cell) for cell in _table_cells(lines[0])]
     count = len(header)
     if count == 0:
@@ -226,6 +333,8 @@ def _codex_markdown_table(
         body.append((cells + [""] * count)[:count])
     hidden = max(0, len(body) - _TABLE_MAX_ROWS)
     body = body[:_TABLE_MAX_ROWS]
+    header_style = f"{BOLD}{CODEX_TABLE_HEADER}" if modern else BOLD
+    sep_style = CODEX_TABLE_SEP if modern else DIM
     # codex-rs/tui: TABLE_COLUMN_GAP = 2, TABLE_CELL_PADDING = 1
     reserved = max(0, count - 1) * 2 + count * 2
     available = width - reserved
@@ -234,11 +343,20 @@ def _codex_markdown_table(
         for i in range(count)
     ]
     col_widths = _codex_table_column_widths(natural, available)
+    if modern and body:
+        kinds = _codex_table_column_kinds(header, body)
+        if col_widths is None or _codex_should_render_records(body, col_widths, kinds):
+            return _codex_render_table_records(
+                header,
+                body,
+                kinds,
+                width,
+                header_style=header_style,
+                sep_style=sep_style,
+                hidden=hidden,
+            )
     if col_widths is None:
         return _vertical_table(header, body, width + 2, hidden)
-
-    header_style = f"{BOLD}{CODEX_TABLE_HEADER}" if modern else BOLD
-    sep_style = CODEX_TABLE_SEP if modern else DIM
 
     def wrap_cell(cell: str, col_w: int, *, style_prefix: str = "") -> list[str]:
         wrapped = _close_fragments(_wrap_styled(cell, col_w, 0, cjk_breaks=True))

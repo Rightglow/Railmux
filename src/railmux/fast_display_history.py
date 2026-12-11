@@ -361,6 +361,7 @@ class LocalHistoryView:
         self.history_limit = history_limit
         self.wheel_lines = wheel_lines
         self.viewports: dict[str, _HistoryViewport] = {}
+        self._saved_viewports: dict[str, _HistoryViewport] = {}
         self._deep_pending: dict[int, _PendingHistory] = {}
         self.prefetch_pending_id: int | None = None
         self.prefetch_pending_epoch: int | None = None
@@ -444,16 +445,31 @@ class LocalHistoryView:
             if route.pane_id is not None
         }
         restore_live = False
+        render_history = False
         for pane_id, viewport in tuple(self.viewports.items()):
             route = routes.get(pane_id)
-            if (
-                route is None
-                or not self._same_geometry(viewport.snapshot, route)
+            if route is None:
+                self._stash_viewport(pane_id, viewport)
+                self._drop_active_pane(pane_id)
+                restore_live = True
+            elif (
+                not self._same_geometry(viewport.snapshot, route)
                 or not self._history_source_matches(viewport.snapshot, route)
             ):
                 self.cancel_pane(pane_id)
                 restore_live = True
-        return HistoryAction(restore_live=restore_live)
+        for pane_id, route in routes.items():
+            if pane_id in self.viewports or pane_id not in self._saved_viewports:
+                continue
+            saved = self._saved_viewports.pop(pane_id)
+            restored = self._restore_saved_viewport(saved, route)
+            if restored is not None:
+                self.viewports[pane_id] = restored
+                render_history = True
+        return HistoryAction(
+            render_history=render_history,
+            restore_live=restore_live,
+        )
 
     @staticmethod
     def _history_source_matches(
@@ -700,9 +716,78 @@ class LocalHistoryView:
             del self.content_cache[next(iter(self.content_cache))]
         return snapshot
 
+    def _stash_viewport(self, pane_id: str, viewport: _HistoryViewport) -> None:
+        if viewport.offset <= 0:
+            self._saved_viewports.pop(pane_id, None)
+            return
+        self._saved_viewports.pop(pane_id, None)
+        self._saved_viewports[pane_id] = viewport
+        while len(self._saved_viewports) > _HISTORY_CONTENT_PANES:
+            del self._saved_viewports[next(iter(self._saved_viewports))]
+
+    def _restore_saved_viewport(
+        self,
+        saved: _HistoryViewport,
+        route: HistorySnapshot,
+    ) -> _HistoryViewport | None:
+        assert route.pane_id is not None
+        if (
+            not self._same_geometry(saved.snapshot, route)
+            or not self._history_source_matches(saved.snapshot, route)
+        ):
+            return None
+        stored = self.content_cache.get(route.pane_id, route)
+        if len(saved.snapshot.lines) > len(stored.lines):
+            merged = self._merge_content(saved.snapshot, stored)
+            if self._same_geometry(merged, route):
+                stored = merged
+                self.content_cache[route.pane_id] = stored
+        max_offset = max(0, len(stored.lines) - stored.height)
+        if max_offset <= 0:
+            return None
+        anchored = self._coordinate_aligned_offset(stored, saved)
+        if anchored is not None:
+            offset = anchored
+        elif not self._has_timeline(saved.snapshot) or not self._has_timeline(stored):
+            aligned = self._aligned_offset(stored, self._visible_lines(saved))
+            if aligned is None:
+                return None
+            offset = aligned
+        else:
+            return None
+        if offset <= 0:
+            return None
+        offset = min(offset, max_offset)
+        return _HistoryViewport(
+            snapshot=stored,
+            offset=offset,
+            loaded_limit=max(saved.loaded_limit, len(stored.lines)),
+            exhausted=saved.exhausted and not stored.more_available,
+        )
+
+    def _drop_active_pane(self, pane_id: str) -> bool:
+        was_active = self.viewports.pop(pane_id, None) is not None
+        self._deep_pending = {
+            request_id: pending
+            for request_id, pending in self._deep_pending.items()
+            if pending.pane_id != pane_id
+        }
+        return was_active
+
+    def _clear_active_viewports(self) -> bool:
+        was_active = self.active
+        self.viewports.clear()
+        self._deep_pending.clear()
+        self._local_pointer_capture = False
+        self._forwarded_pointer_capture = False
+        self._suppress_forwarded_drag = False
+        return was_active
+
     def invalidate_routes(self) -> bool:
-        """Drop pointer authority without discarding bounded pane content."""
-        was_active = self.cancel()
+        """Drop pointer authority while remembering per-pane scroll positions."""
+        for pane_id, viewport in self.viewports.items():
+            self._stash_viewport(pane_id, viewport)
+        was_active = self._clear_active_viewports()
         self.route_epoch = (self.route_epoch + 1) & 0xFFFFFFFF
         if self.route_epoch == 0:
             self.route_epoch = 1
@@ -716,11 +801,13 @@ class LocalHistoryView:
     def mark_reconnected(self) -> bool:
         """Preserve bounded text but distrust it until fresh routes re-anchor."""
         was_active = self.invalidate_routes()
+        self._saved_viewports.clear()
         self._unverified_after_reconnect = set(self.content_cache)
         return was_active
 
     def clear_cache(self) -> None:
         self.invalidate_routes()
+        self._saved_viewports.clear()
         self.content_cache.clear()
         self._unverified_after_reconnect.clear()
 
@@ -1405,13 +1492,8 @@ class LocalHistoryView:
         )
 
     def cancel_pane(self, pane_id: str) -> bool:
-        was_active = self.viewports.pop(pane_id, None) is not None
-        self._deep_pending = {
-            request_id: pending
-            for request_id, pending in self._deep_pending.items()
-            if pending.pane_id != pane_id
-        }
-        return was_active
+        self._saved_viewports.pop(pane_id, None)
+        return self._drop_active_pane(pane_id)
 
     def cancel_for_input(self, x: int, y: int) -> bool:
         """Restore only the input pane, or all panes if routing is unknown."""
@@ -1421,13 +1503,9 @@ class LocalHistoryView:
         return self.cancel_pane(route.pane_id)
 
     def cancel(self) -> bool:
-        was_active = self.active
-        self.viewports.clear()
-        self._deep_pending.clear()
-        self._local_pointer_capture = False
-        self._forwarded_pointer_capture = False
-        self._suppress_forwarded_drag = False
-        return was_active
+        for pane_id in tuple(self.viewports):
+            self._saved_viewports.pop(pane_id, None)
+        return self._clear_active_viewports()
 
 
 def claim_batched_forwarded_wheel(

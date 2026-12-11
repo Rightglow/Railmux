@@ -2549,3 +2549,101 @@ def test_codex_history_pins_the_prompt_for_the_visible_turn_without_shifting_lin
     view.accept_prefetch(HistoryBatch(request_id, (replace(short, request_id=request_id),)))
     assert view.wheel(wheel).render_history
     assert view.overlays()[0][1][0] == rows[-4]
+
+
+def test_local_history_preserves_and_reanchors_scroll_position_across_session_switches():
+    view = LocalHistoryView()
+    # 1. Start on session A (%8), scroll up to lines 14..17 (offset 13).
+    req1 = InputFrameDecoder().feed(view.begin_prefetch(1.0))[0]
+    req1_id, _ = decode_history_prefetch(req1.data)
+    lines_a = tuple(f"a-line-{i:02d}".encode() for i in range(30))
+    snap_a1 = HistorySnapshot(
+        req1_id, "%8", 30, 0, 40, 3, lines_a,
+        timeline_start=0, timeline_end=30,
+    )
+    view.accept_prefetch(HistoryBatch(req1_id, (snap_a1,)))
+    wheel_up = SgrMouseEvent(b"\x1b[<64;40;2M", 64, 40, 2, True)
+    for _ in range(4):
+        assert view.wheel(wheel_up).render_history
+    saved_lines_a = view.overlays()[0][1]
+    saved_offset_a = view.viewports["%8"].offset
+    assert saved_offset_a > 0
+
+    # 2. Click sidebar to switch to session B (%9).
+    click_b = view.pointer_event(SgrMouseEvent(b"sidebar-b", 0, 5, 2, True))
+    assert click_b.restore_live is True and click_b.refresh_routes is True
+    assert not view.active
+
+    req2 = InputFrameDecoder().feed(view.begin_prefetch(2.0))[0]
+    req2_id, _ = decode_history_prefetch(req2.data)
+    lines_b = tuple(f"b-line-{i:02d}".encode() for i in range(25))
+    snap_b1 = HistorySnapshot(
+        req2_id, "%9", 30, 0, 40, 3, lines_b,
+        timeline_start=0, timeline_end=25,
+    )
+    act_b = view.accept_prefetch(HistoryBatch(req2_id, (snap_b1,)))
+    assert act_b.render_history is False and not view.active
+
+    # Scroll session B as well so both sessions hold independent positions.
+    assert view.wheel(wheel_up).render_history
+    assert view.wheel(wheel_up).render_history
+    saved_lines_b = view.overlays()[0][1]
+
+    # 3. Click sidebar to return to session A (%8), which streamed 4 new lines while hidden.
+    view.pointer_event(SgrMouseEvent(b"sidebar-a", 0, 5, 1, True))
+    req3 = InputFrameDecoder().feed(view.begin_prefetch(3.0))[0]
+    req3_id, _ = decode_history_prefetch(req3.data)
+    lines_a_grown = lines_a + tuple(f"a-new-{i}".encode() for i in range(4))
+    snap_a2 = HistorySnapshot(
+        req3_id, "%8", 30, 0, 40, 3, lines_a_grown[-15:],
+        timeline_start=19, timeline_end=34,
+    )
+    act_a = view.accept_prefetch(HistoryBatch(req3_id, (snap_a2,)))
+    assert act_a.render_history is True
+    assert view.active is True
+    assert view.overlays()[0][1] == saved_lines_a
+    assert view.viewports["%8"].offset == saved_offset_a + 4
+
+    # 4. Pressing Esc (cancel) on A forgets A's saved scroll, but preserves B's saved scroll.
+    assert view.cancel() is True
+    view.pointer_event(SgrMouseEvent(b"sidebar-b2", 0, 5, 2, True))
+    req4 = InputFrameDecoder().feed(view.begin_prefetch(4.0))[0]
+    req4_id, _ = decode_history_prefetch(req4.data)
+    snap_b2 = HistorySnapshot(
+        req4_id, "%9", 30, 0, 40, 3, lines_b,
+        timeline_start=0, timeline_end=25,
+    )
+    act_b2 = view.accept_prefetch(HistoryBatch(req4_id, (snap_b2,)))
+    assert act_b2.render_history is True
+    assert view.overlays()[0][1] == saved_lines_b
+
+    # Switching back to A now opens live (because Esc cleared A's saved position).
+    view.pointer_event(SgrMouseEvent(b"sidebar-a2", 0, 5, 1, True))
+    req5 = InputFrameDecoder().feed(view.begin_prefetch(5.0))[0]
+    req5_id, _ = decode_history_prefetch(req5.data)
+    snap_a3 = HistorySnapshot(
+        req5_id, "%8", 30, 0, 40, 3, lines_a_grown[-15:],
+        timeline_start=19, timeline_end=34,
+    )
+    act_a3 = view.accept_prefetch(HistoryBatch(req5_id, (snap_a3,)))
+    assert act_a3.render_history is False and not view.active
+
+
+def test_local_history_discards_saved_scroll_position_on_resize_or_generation_change():
+    view = LocalHistoryView()
+    req1 = InputFrameDecoder().feed(view.begin_prefetch(1.0))[0]
+    req1_id, _ = decode_history_prefetch(req1.data)
+    lines = tuple(f"line-{i:02d}".encode() for i in range(30))
+    view.accept_prefetch(HistoryBatch(req1_id, (
+        HistorySnapshot(req1_id, "%8", 30, 0, 40, 3, lines, generation=1, timeline_start=0, timeline_end=30),
+    )))
+    assert view.wheel(SgrMouseEvent(b"\x1b[<64;40;2M", 64, 40, 2, True)).render_history
+    view.invalidate_routes()
+
+    # Width changed -> stale saved position is discarded cleanly.
+    req2 = InputFrameDecoder().feed(view.begin_prefetch(2.0))[0]
+    req2_id, _ = decode_history_prefetch(req2.data)
+    act = view.accept_prefetch(HistoryBatch(req2_id, (
+        HistorySnapshot(req2_id, "%8", 30, 0, 50, 3, lines, generation=1, timeline_start=0, timeline_end=30),
+    )))
+    assert act.render_history is False and not view.active

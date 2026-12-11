@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.3.dev9] - 2026-12-11
+
+### Fixed
+
+- Preserve each pane's local-history scroll position when switching sessions
+  in `railmux ssh` and the native Windows client. Restore the same content
+  when returning to a pane that received new output in the background.
+- Match Codex 0.167's key/value layout for cramped Markdown tables so their
+  final records appear only once where local history meets the live viewport.
+
 ## [0.5.3.dev8] - 2026-12-11
 
 ### Improved
