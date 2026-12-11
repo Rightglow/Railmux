@@ -93,6 +93,9 @@ class SessionMeta:
     # Optional provider metadata shown in the Session / Running Info modal (`i`).
     model: str | None = None
     acu_cost: float | None = None
+    # Shortest outstanding confirmed Codex terminal poll. Zero retains the
+    # ordinary threshold when any pending tool has no confirmed wait.
+    codex_terminal_poll_seconds: int = 0
 
     @property
     def display_title(self) -> str:

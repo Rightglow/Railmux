@@ -1984,9 +1984,12 @@ For Codex rollouts with lifecycle events, only `task_complete`, `turn_aborted`,
 or `thread_rolled_back` ends an active turn; intermediate assistant messages and
 tool results remain busy. Older rollouts without lifecycle records fall back to
 the last user/assistant message. Codex does not persist a reliable approval-wait
-signal, so a pending tool must remain unchanged for two minutes before the
-session becomes blocked. This delay avoids classifying ordinary long-running
-commands as approval waits.
+signal, so an unclassified pending tool becomes blocked after two minutes
+without a rollout update. An empty-input `write_stdin` poll for a terminal
+confirmed running by a matching tool response stays busy for its requested
+wait, up to five minutes. A finished or unconfirmed terminal, a write that
+sends input, or a concurrent unclassified tool uses the ordinary threshold.
+The index remembers the wait in its cache so age changes need no rollout read.
 
 On procfs systems, a live Codex process may keep working in background threads
 after its parent rollout emits `task_complete`. Exact rollout-file descriptors

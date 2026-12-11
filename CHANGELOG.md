@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.3.dev12] - 2026-12-11
+
+### Fixed
+
+- Keep Codex sessions yellow during a confirmed background-terminal poll
+  for its requested wait, up to five minutes. Polls that exceed their wait
+  without an update can still turn red.
+
 ## [0.5.3.dev11] - 2026-12-11
 
 ### Fixed

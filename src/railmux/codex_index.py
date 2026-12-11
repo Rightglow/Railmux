@@ -13,6 +13,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import stat
 import time
 from dataclasses import dataclass, replace
@@ -35,10 +36,11 @@ from railmux.renames import Renames
 # two-minute delay, avoiding false alarms from ordinary builds, SSH commands,
 # and other tools that routinely exceed ten seconds.
 _TOOL_BLOCK_AGE_S = 120
+_TERMINAL_POLL_MAX_S = 300
 
 
 FileSignature = tuple[int, int]  # (mtime_ns, size)
-_PERSISTENT_CACHE_SCHEMA = 2
+_PERSISTENT_CACHE_SCHEMA = 3
 _PERSISTENT_CACHE_MAX_BYTES = 16 * 1024 * 1024
 _PERSISTENT_CACHE_MAX_RECORDS = 100_000
 
@@ -94,6 +96,7 @@ class HiddenCodexStatus:
     status: str
     last_mtime: float
     pending_tool: bool
+    codex_terminal_poll_seconds: int = 0
 
 
 def persistent_cache_path(codex_home: Path) -> Path:
@@ -176,6 +179,7 @@ def _cache_session(meta: SessionMeta) -> dict:
         "last_user_message": meta.last_user_message,
         "status": meta.status,
         "pending_tool": meta.pending_tool,
+        "codex_terminal_poll_seconds": meta.codex_terminal_poll_seconds,
         "attention": _cache_attention(meta.attention),
         "forked_from_id": meta.forked_from_id,
         "codex_rollback_count": meta.codex_rollback_count,
@@ -187,7 +191,7 @@ def _decode_cache_session(path: Path, raw: object) -> SessionMeta:
         "session_id", "cwd", "project_key", "title", "message_count", "token_total",
         "last_mtime", "size_bytes", "git_branch", "last_user_message",
         "status", "pending_tool", "attention", "forked_from_id",
-        "codex_rollback_count",
+        "codex_rollback_count", "codex_terminal_poll_seconds",
     })
     if not isinstance(raw, dict) or frozenset(raw) != keys:
         raise ValueError("invalid cached session")
@@ -231,6 +235,7 @@ def _decode_cache_session(path: Path, raw: object) -> SessionMeta:
     ):
         raise ValueError("invalid cached session count")
     last_mtime = raw["last_mtime"]
+    poll_seconds = raw["codex_terminal_poll_seconds"]
     if (
         not isinstance(last_mtime, (int, float))
         or isinstance(last_mtime, bool)
@@ -238,6 +243,8 @@ def _decode_cache_session(path: Path, raw: object) -> SessionMeta:
         or float(last_mtime) < 0
         or raw["status"] not in {"idle", "busy", "blocked"}
         or not isinstance(raw["pending_tool"], bool)
+        or type(poll_seconds) is not int
+        or not 0 <= poll_seconds <= _TERMINAL_POLL_MAX_S
     ):
         raise ValueError("invalid cached session state")
     cwd = Path(cwd_raw)
@@ -271,16 +278,18 @@ def _decode_cache_session(path: Path, raw: object) -> SessionMeta:
         attention=_decode_cache_attention(raw["attention"]),
         forked_from_id=forked_from_id,
         codex_rollback_count=raw["codex_rollback_count"],
+        codex_terminal_poll_seconds=poll_seconds,
     )
 
 
 def _decode_cache_hidden(raw: object) -> HiddenCodexStatus:
     if not isinstance(raw, dict) or frozenset(raw) != frozenset({
-        "session_id", "status", "last_mtime", "pending_tool",
+        "session_id", "status", "last_mtime", "pending_tool", "codex_terminal_poll_seconds",
     }):
         raise ValueError("invalid cached hidden status")
     session_id = raw["session_id"]
     last_mtime = raw["last_mtime"]
+    poll_seconds = raw["codex_terminal_poll_seconds"]
     if (
         not isinstance(session_id, str)
         or not session_id
@@ -291,6 +300,8 @@ def _decode_cache_hidden(raw: object) -> HiddenCodexStatus:
         or not math.isfinite(float(last_mtime))
         or float(last_mtime) < 0
         or not isinstance(raw["pending_tool"], bool)
+        or type(poll_seconds) is not int
+        or not 0 <= poll_seconds <= _TERMINAL_POLL_MAX_S
     ):
         raise ValueError("invalid cached hidden status")
     return HiddenCodexStatus(
@@ -298,6 +309,7 @@ def _decode_cache_hidden(raw: object) -> HiddenCodexStatus:
         status=raw["status"],
         last_mtime=float(last_mtime),
         pending_tool=raw["pending_tool"],
+        codex_terminal_poll_seconds=poll_seconds,
     )
 
 
@@ -565,6 +577,7 @@ class CodexIndex:
                         "status": hidden.status,
                         "last_mtime": hidden.last_mtime,
                         "pending_tool": hidden.pending_tool,
+                        "codex_terminal_poll_seconds": hidden.codex_terminal_poll_seconds,
                     },
                 })
         for record_path, signature in self._negative.items():
@@ -808,7 +821,8 @@ class CodexIndex:
                         # reopening an unchanged (possibly huge) rollout cannot
                         # reveal anything new and creates needless NFS I/O.
                         if (meta.pending_tool and meta.status == "busy"
-                                and now - meta.last_mtime > _TOOL_BLOCK_AGE_S):
+                                and now - meta.last_mtime > max(
+                                    _TOOL_BLOCK_AGE_S, meta.codex_terminal_poll_seconds)):
                             self._entries[path] = (
                                 signature, replace(meta, status="blocked"))
                             self._cache_dirty = True
@@ -819,7 +833,7 @@ class CodexIndex:
                         hidden = hidden_cached[1]
                         if (hidden.pending_tool and hidden.status == "busy"
                                 and now - hidden.last_mtime
-                                > _TOOL_BLOCK_AGE_S):
+                                > max(_TOOL_BLOCK_AGE_S, hidden.codex_terminal_poll_seconds)):
                             self._hidden_statuses[path] = (
                                 signature,
                                 replace(hidden, status="blocked"),
@@ -909,6 +923,30 @@ class CodexIndex:
 # ``function_call`` is a minority.  Both must be paired to detect a pending tool.
 _CODEX_TOOL_CALLS = frozenset({"function_call", "custom_tool_call"})
 _CODEX_TOOL_OUTPUTS = frozenset({"function_call_output", "custom_tool_call_output"})
+_RUNNING_TERMINAL_HEADER = re.compile(
+    r"\AChunk ID: [^\r\n]+\r?\nWall time: [^\r\n]+\r?\n"
+    r"Process running with session ID ([0-9]{1,20})\r?\n",
+)
+
+
+def _terminal_poll(payload: dict) -> tuple[int, int] | None:
+    arguments = payload.get("arguments")
+    if not isinstance(arguments, str):
+        return None
+    try:
+        data = json.loads(arguments)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    session_id = data.get("session_id")
+    if type(session_id) is not int or session_id <= 0:
+        return None
+    wait_ms = data.get("yield_time_ms")
+    seconds = 0
+    if data.get("chars", "") == "" and type(wait_ms) is int and wait_ms > 0:
+        seconds = (min(wait_ms, _TERMINAL_POLL_MAX_S * 1000) + 999) // 1000
+    return session_id, seconds
 
 
 def _event_timestamp(rec: dict) -> str | None:
@@ -1068,7 +1106,9 @@ def _parse_codex_session(
     # and removed when its matching output arrives, so only genuinely unpaired
     # calls remain "pending".  Calls lacking a call_id get a synthetic key so
     # they still register as pending (they can never be paired).
-    pending_calls: set[str] = set()
+    pending_calls: dict[str, int] = {}
+    terminal_calls: dict[str, int | None] = {}
+    running_terminals: set[int] = set()
     nocid_seq = 0
     # Modern Codex rollouts have explicit turn lifecycle records.  Assistant
     # messages are *not* turn boundaries: Codex can emit one, run more tools,
@@ -1128,19 +1168,45 @@ def _parse_codex_session(
             elif pt in _CODEX_TOOL_CALLS:
                 cid = rp.get("call_id")
                 if isinstance(cid, str) and cid:
-                    pending_calls.add(cid)
+                    poll_seconds = 0
+                    if rp.get("name") == "exec_command":
+                        terminal_calls[cid] = None
+                    elif rp.get("name") == "write_stdin":
+                        poll = _terminal_poll(rp)
+                        if poll is not None:
+                            terminal_id, requested_seconds = poll
+                            terminal_calls[cid] = terminal_id
+                            if terminal_id in running_terminals:
+                                poll_seconds = requested_seconds
+                    pending_calls[cid] = poll_seconds
                 else:
-                    pending_calls.add(f"\0nocid{nocid_seq}")
+                    pending_calls[f"\0nocid{nocid_seq}"] = 0
                     nocid_seq += 1
             elif pt in _CODEX_TOOL_OUTPUTS:
                 cid = rp.get("call_id")
                 if isinstance(cid, str) and cid:
-                    pending_calls.discard(cid)
+                    pending_calls.pop(cid, None)
+                    if cid in terminal_calls:
+                        terminal_id = terminal_calls.pop(cid)
+                        if terminal_id is not None:
+                            running_terminals.discard(terminal_id)
+                        output = rp.get("output")
+                        running = (
+                            _RUNNING_TERMINAL_HEADER.match(output[:512])
+                            if isinstance(output, str) else None
+                        )
+                        if running is not None:
+                            returned_id = int(running[1])
+                            if terminal_id is None or returned_id == terminal_id:
+                                running_terminals.add(returned_id)
         elif rtype == "event_msg":
             ep = rec.get("payload")
             if not isinstance(ep, dict):
                 continue
             et = ep.get("type")
+            if et in ("task_started", "task_complete", "turn_aborted", "thread_rolled_back"):
+                terminal_calls.clear()
+                running_terminals.clear()
             if et == "token_count":
                 # Direct schema: payload.info.total_token_usage is CUMULATIVE,
                 # so keep the last value rather than summing across events.
@@ -1201,12 +1267,13 @@ def _parse_codex_session(
     size_bytes = st.st_size
 
     # -- status ----------------------------------------------------------
-    # Priority: an unpaired tool call means we're mid-tool (busy, or blocked on
-    # approval once stale); otherwise the last lifecycle/message signal decides.
+    # A bounded poll of a confirmed terminal is expected to remain quiet for
+    # its requested wait. Any other pending tool keeps the ordinary threshold.
     pending_tool = bool(pending_calls)
+    poll_seconds = min(pending_calls.values(), default=0)
     if pending_tool:
         age = time.time() - mtime
-        status = "blocked" if age > _TOOL_BLOCK_AGE_S else "busy"
+        status = "blocked" if age > max(_TOOL_BLOCK_AGE_S, poll_seconds) else "busy"
     elif lifecycle_seen:
         status = "busy" if turn_active else "idle"
     elif last_message_role == "user":
@@ -1257,6 +1324,7 @@ def _parse_codex_session(
         attention=attention,
         forked_from_id=forked_from_id,
         codex_rollback_count=rollback_count,
+        codex_terminal_poll_seconds=poll_seconds,
     )
     if hidden_subagent:
         return HiddenCodexStatus(
@@ -1264,6 +1332,7 @@ def _parse_codex_session(
             status=status,
             last_mtime=mtime,
             pending_tool=pending_tool,
+            codex_terminal_poll_seconds=poll_seconds,
         )
     return meta
 

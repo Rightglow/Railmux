@@ -841,18 +841,18 @@ def test_scan_codex_session_keeps_user_thread_source(tmp_path: Path):
 
 # -- tool-call state machine (#3) -----------------------------------------
 
-def _tool_call(kind: str, call_id: str, name: str = "exec"):
+def _tool_call(kind: str, call_id: str, name: str = "exec", **fields):
     return json.dumps({
         "type": "response_item",
         "payload": {"type": kind, "call_id": call_id, "name": name,
-                    "input": "{}"},
+                    "input": "{}", **fields},
     })
 
 
-def _tool_output(kind: str, call_id: str):
+def _tool_output(kind: str, call_id: str, output: str = "done"):
     return json.dumps({
         "type": "response_item",
-        "payload": {"type": kind, "call_id": call_id, "output": "done"},
+        "payload": {"type": kind, "call_id": call_id, "output": output},
     })
 
 
@@ -1323,6 +1323,57 @@ def test_codex_index_pending_tool_ages_to_blocked_without_reparse(
     monkeypatch.setattr(index_module.time, "time",
                         lambda: meta.last_mtime + _TOOL_BLOCK_AGE_S + 1)
     assert idx.get("sid-tool").status == "blocked"
+
+
+@pytest.mark.parametrize("case", ["confirmed", "unknown", "finished", "with_input", "other_tool"])
+def test_codex_index_honors_confirmed_background_terminal_wait(tmp_path, monkeypatch, case):
+    import railmux.codex_index as index_module
+
+    path = tmp_path / "sessions/2026/07/09/rollout.jsonl"
+    cache = tmp_path / "private-cache" / "index.json"
+    events = [
+        _event("task_started"),
+        _tool_call("function_call", "exec", "exec_command"),
+        _tool_output(
+            "function_call_output", "exec",
+            "Chunk ID: 2a80ef\nWall time: 10.0 seconds\n"
+            "Process running with session ID 65622\nOutput:\n",
+        ),
+    ]
+    if case == "finished":
+        events.extend([
+            _tool_call("function_call", "complete", "write_stdin",
+                       arguments=json.dumps({"session_id": 65622})),
+            _tool_output("function_call_output", "complete", "Process exited with code 0"),
+        ])
+    events.append(_tool_call(
+        "function_call", "poll", "write_stdin", arguments=json.dumps({
+            "session_id": 101 if case == "unknown" else 65622,
+            "yield_time_ms": 300000,
+            **({"chars": "yes"} if case == "with_input" else {}),
+        }),
+    ))
+    if case == "other_tool":
+        events.append(_tool_call("function_call", "unclassified", "exec_command"))
+    _write_codex_session(
+        path, "sid-terminal", "/proj", originator="codex-tui",
+        messages=[{"role": "user", "text": "wait"}], extra_lines=events,
+    )
+    mtime = path.stat().st_mtime
+    monkeypatch.setattr(index_module.time, "time", lambda: mtime + 180)
+    idx = CodexIndex(tmp_path, cache_path=cache)
+    expected = "busy" if case == "confirmed" else "blocked"
+    assert idx.get("sid-terminal").status == expected
+
+    if case == "confirmed":
+        monkeypatch.setattr(
+            index_module, "_scan_codex_rollout",
+            lambda _path: pytest.fail("unchanged terminal wait was reparsed"),
+        )
+        cached = CodexIndex(tmp_path, cache_path=cache)
+        assert cached.get("sid-terminal").status == "busy"
+        monkeypatch.setattr(index_module.time, "time", lambda: mtime + 301)
+        assert cached.get("sid-terminal").status == "blocked"
 
 
 def test_codex_index_partial_walk_keeps_unvisited_cached_sessions(
