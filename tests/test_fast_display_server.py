@@ -2869,7 +2869,11 @@ def test_codex_local_history_stitches_body_without_a_second_prompt(
     assert selection is not None and selection.rows[0] == b""
 
 
-@pytest.mark.parametrize("case", ["cjk_ascii_wrap", "long_token_wrap", "single_anchor", "actual_repeat"])
+@pytest.mark.parametrize("case", [
+    "cjk_ascii_wrap", "long_token_wrap", "single_anchor", "actual_repeat",
+    "unaligned_tools", "unaligned_new_prompt", "unaligned_reversed_anchors",
+    "unaligned_cross_turn_anchors",
+])
 def test_codex_local_history_strips_wrapped_pinned_prompt_without_dropping_real_turn(
     monkeypatch, tmp_path, case,
 ):
@@ -2923,6 +2927,28 @@ def test_codex_local_history_strips_wrapped_pinned_prompt_without_dropping_real_
             "",
             "",
         ])
+    elif case.startswith("unaligned_"):
+        # The live tool display can compress many projected rows into one.
+        # It still contains distinct body anchors in order during the same
+        # turn. A newer literal ellipsis prompt has unrelated live output.
+        if case == "unaligned_new_prompt":
+            anchors = [
+                "Starting a different check from the newly submitted question.",
+                "Awaiting output from a new command that has no recorded result.",
+            ]
+        else:
+            anchors = [answer[-10], answer[-1]]
+            if case == "unaligned_reversed_anchors":
+                anchors.reverse()
+            elif case == "unaligned_cross_turn_anchors":
+                messages[:0] = [
+                    ("UserMessage", "Run the previous comparison."),
+                    ("AgentMessage", "\n".join(anchors)),
+                ]
+        screen = "\n".join([
+            pinned_row, f"  {anchors[0]}", "  … 250 hidden lines",
+            f"  {anchors[1]}", "• Working", "", "› ", "", "",
+        ])
     else:
         body = [f"  {row}" for row in answer[-5:]]
         screen = "\n".join([pinned_row, *body, "", "› ", ""])
@@ -2944,6 +2970,13 @@ def test_codex_local_history_strips_wrapped_pinned_prompt_without_dropping_real_
         transcript_provider="codex", codex_history_policy="local",
     )
     pyte = server._extended_pyte(__import__("pyte"))
+    if case.startswith("unaligned_"):
+        entry = server._transcript_rows(pyte, locator, width, allow_stale=False)
+        assert entry is not None
+        body_rows = tuple(row.encode() for row in screen.splitlines()[1:])
+        assert server._transcript_screen_seam(
+            entry.rows, body_rows, codex_wrapping=True,
+        ).transcript_rows == len(entry.rows)
     deep = server._capture_pane_history(pyte, pane, 2, 400)
     assert deep is not None
     visible = [server._OVERLAP_STYLE_RE.sub(b"", row).decode().strip() for row in deep.lines]
@@ -2951,6 +2984,14 @@ def test_codex_local_history_strips_wrapped_pinned_prompt_without_dropping_real_
     if case == "actual_repeat":
         assert len(prompt_rows) == 2
         assert visible[visible.index(answer[-1]) + 1].startswith("› 我看完了")
+    elif case.startswith("unaligned_") and case != "unaligned_tools":
+        assert len(prompt_rows) == (3 if case == "unaligned_cross_turn_anchors" else 2)
+        assert prompt_rows[-1].endswith("…")
+        assert all(anchor in visible for anchor in anchors)
+    elif case == "unaligned_tools":
+        assert len(prompt_rows) == 1
+        assert visible.count("… 250 hidden lines") == 1
+        assert all(anchor in visible for anchor in anchors)
     else:
         assert len(prompt_rows) == 1
         assert not any(row.endswith("…") and row.startswith("› ") for row in visible)
@@ -2966,6 +3007,9 @@ def test_codex_pinned_prompt_matches_rejects_short_literal_ellipsis_prefix():
     label = "我看完了，我觉得你基于igor的思路细化的最终方案看起来不错，请继续。"
     assert not server._codex_pinned_prompt_matches("› 我看完了…", label, 108)
     assert server._codex_pinned_prompt_matches("› 我看完了…", "我看完了…", 108)
+    assert not server._codex_pinned_prompt_matches(
+        "› 我看完了…", "我看完了…", 108, clipped_only=True,
+    )
 
 
 def test_codex_local_history_deduplicates_bullet_style_mismatch_at_seam(

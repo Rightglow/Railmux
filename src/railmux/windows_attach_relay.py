@@ -1523,7 +1523,7 @@ class LocalPtyClient:
             self._accept_history_result(result)
 
     def _refresh_routes(self, *, force: bool = False) -> None:
-        if self._history_worker is None:
+        if self._history_worker is None or self._history.switch_deadline is not None:
             return
         now = time.monotonic()
         force = force or self._routes_force_refresh
@@ -2160,6 +2160,8 @@ class LocalPtyClient:
                 return True
             self._renderer.feed(data)
             self._history_prefetch.screen_updated()
+            if self._renderer.producer.dirty:
+                self._history.switch_screen_updated()
             consumed += len(data)
             self._observe_pty_output(len(data), time.monotonic())
             if time.monotonic() >= deadline:
@@ -2198,15 +2200,21 @@ class LocalPtyClient:
         now = time.monotonic()
         if (
             self._history_worker is not None
+            and self._history.switch_deadline is None
             and now >= self._next_history_prefetch
             and self._renderer.presentation_stable
-            and self._history_prefetch.should_request()
+            and (self._routes_force_refresh or self._history_prefetch.should_request())
         ):
             self._request_history_prefetch(now)
         self._forward_pending_interrupts()
-        wait = self._renderer.next_timeout(max(0.0, timeout), now)
+        switch_deadline = self._history.switch_deadline
+        if switch_deadline is not None:
+            wait = max(0.0, min(timeout, switch_deadline - now))
+        else:
+            wait = self._renderer.next_timeout(max(0.0, timeout), now)
         if (
-            self._pty_catchup_active
+            switch_deadline is None
+            and self._pty_catchup_active
             and self._renderer.producer.dirty
             and self._renderer.writer.idle
         ):
@@ -2255,13 +2263,22 @@ class LocalPtyClient:
         self._drain_path_action_results()
         self._drain_history_results()
         paint_now = time.monotonic()
+        expired_switch = self._history.expire_switch(paint_now)
+        if expired_switch.restore_live:
+            self._apply_history_action(expired_switch)
+        if (
+            self._history.switch_needs_capture
+            and not self._pty_backlog_pending
+            and not self._renderer.producer.synchronized_update_active
+        ):
+            self._request_history_prefetch(paint_now)
         catchup_was_active = self._pty_catchup_active
         catchup_settled = (
             catchup_was_active
             and not self._pty_backlog_pending
             and paint_now - self._last_pty_output >= _LOCAL_PTY_CATCHUP_QUIET
         )
-        if self._paint_is_due(paint_now):
+        if self._history.switch_deadline is None and self._paint_is_due(paint_now):
             if self._renderer.paint_due(paint_now):
                 self._last_pty_paint = paint_now
             if (

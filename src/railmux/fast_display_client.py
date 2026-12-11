@@ -343,7 +343,7 @@ class ScreenModel:
         )
 
 
-def full_repaint(screen: AppliedScreen) -> AppliedScreen:
+def full_repaint(screen: AppliedScreen, *, clear: bool = True) -> AppliedScreen:
     return AppliedScreen(
         width=screen.width,
         height=screen.height,
@@ -353,7 +353,7 @@ def full_repaint(screen: AppliedScreen) -> AppliedScreen:
         terminal_modes=screen.terminal_modes,
         rows=screen.rows,
         changed_rows=tuple(range(screen.height)),
-        clear=True,
+        clear=clear,
     )
 
 
@@ -699,6 +699,8 @@ class TerminalSurface:
         self.mouse = mouse
         self.mouse_tracking_mode = 1003 if mouse_hover else 1002
         self.synchronized_output = synchronized_output
+        self.screen_held: Callable[[], bool] = lambda: False
+        self._screen_update_held = False
         self.active = False
         self.interaction_active = False
         self.mouse_active = False
@@ -1312,6 +1314,14 @@ class TerminalSurface:
         selection: tuple[SelectionSegment, ...] = (),
     ) -> bool:
         """Paint a screen and report whether focus reporting was just enabled."""
+        if self.screen_held():
+            self._screen_update_held = True
+            return False
+        if self._screen_update_held:
+            # Incremental patches were applied to the model while the surface
+            # still showed the outgoing session.
+            screen = full_repaint(screen, clear=screen.clear)
+            self._screen_update_held = False
         if self._awaiting_reconnect_frame:
             # "Waiting for a fresh screen" has served its purpose.  It must
             # not be redrawn after the authoritative keyframe or hide the
@@ -1371,6 +1381,11 @@ class TerminalSurface:
         overlays: tuple[tuple[HistorySnapshot, tuple[bytes, ...]], ...],
         selection: tuple[SelectionSegment, ...] = (),
     ) -> None:
+        if self.screen_held():
+            return
+        if self._screen_update_held:
+            self.paint(screen, overlays, selection)
+            return
         self.start()
         self._last_screen = screen
         self._last_overlays = overlays
@@ -1413,6 +1428,11 @@ class TerminalSurface:
         in Windows Terminal. Restore each affected row from the authoritative
         live frame, then layer frozen history and the new highlight back on it.
         """
+        if self.screen_held():
+            return
+        if self._screen_update_held:
+            self.paint(screen, overlays, selection)
+            return
         self.start()
         self._last_screen = screen
         self._last_overlays = overlays
@@ -2686,6 +2706,7 @@ def run(args: argparse.Namespace) -> int:
         history_limit,
         wheel_lines=_local_history_wheel_lines(),
     )
+    surface.screen_held = lambda: history.switch_deadline is not None
     history_paint = _DeferredHistoryPaint()
     selection = LocalTextSelection()
     touch_keyboard = TermuxTouchKeyboard(enabled=not args.no_mouse and termux_touch)
@@ -2894,11 +2915,13 @@ def run(args: argparse.Namespace) -> int:
                 first_history_request_at = None
                 history_paint.discard()
                 if latest_screen is not None:
-                    surface.paint(
-                        full_repaint(latest_screen),
+                    focus_started = surface.paint(
+                        full_repaint(latest_screen, clear=False),
                         overlays,
                         selection.segments(),
                     )
+                    if focus_started:
+                        send_protocol_frame(encode_input(b"\033[I"))
             elif action.render_history:
                 history_paint.discard()
                 if latest_screen is not None:
@@ -3477,10 +3500,13 @@ def run(args: argparse.Namespace) -> int:
                         )
                         current_size = observed_size
                         awaiting_keyframe = True
+                switch_deadline = history.switch_deadline
                 events = selector.select(
                     timeout=min(
                         terminal_input.next_timeout(),
                         history_paint.next_timeout(),
+                        max(0.0, switch_deadline - time.monotonic())
+                        if switch_deadline is not None else 0.1,
                     )
                 )
                 for key, _mask in events:
@@ -3597,7 +3623,10 @@ def run(args: argparse.Namespace) -> int:
                                 if selection_changed:
                                     selection_clear_at = None
                                 apply_history_action(action)
-                                if selection_changed and latest_screen is not None:
+                                if (
+                                    selection_changed and latest_screen is not None
+                                    and not action.restore_live
+                                ):
                                     surface.paint(
                                         full_repaint(latest_screen),
                                         history.overlays(),
@@ -3653,6 +3682,7 @@ def run(args: argparse.Namespace) -> int:
                                 continue
                             saw_screen_update = True
                             periodic_prefetch.screen_updated()
+                            history.switch_screen_updated()
                             if update.kind is UpdateKind.KEYFRAME:
                                 awaiting_keyframe = False
                                 keyframes += 1
@@ -3687,7 +3717,9 @@ def run(args: argparse.Namespace) -> int:
                                     * 1000
                                 )
                             painted_rows += len(applied.changed_rows)
-                        if saw_screen_update and route_refresh_needed:
+                        if history.switch_needs_capture or (
+                            saw_screen_update and route_refresh_needed
+                        ):
                             prefetch = history.begin_prefetch(time.monotonic())
                             if prefetch:
                                 send_protocol_frame(prefetch)
@@ -3744,6 +3776,10 @@ def run(args: argparse.Namespace) -> int:
                             now=time.monotonic(),
                         )
                 now = time.monotonic()
+                expired_switch = history.expire_switch(now)
+                if expired_switch.restore_live:
+                    apply_history_action(expired_switch)
+                    next_history_prefetch = now
                 if image_upload is not None:
                     image_upload.pump(protocol_writer)
                 protocol_writer.flush()
@@ -3970,7 +4006,7 @@ def run(args: argparse.Namespace) -> int:
                     and latest_screen is not None
                     and now >= next_history_prefetch
                 ):
-                    if periodic_prefetch.should_request():
+                    if route_refresh_needed or periodic_prefetch.should_request():
                         prefetch = history.begin_prefetch(now)
                         if prefetch:
                             send_protocol_frame(prefetch)

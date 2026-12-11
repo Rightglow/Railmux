@@ -701,6 +701,36 @@ def test_terminal_surface_hides_cursor_covered_by_a_frozen_pane():
     assert rendered.count(b"\033[?25l") == 1
 
 
+def test_terminal_surface_keeps_last_composition_until_navigation_is_ready():
+    stream = io.BytesIO()
+    writer = MagicMock(wraps=stream)
+    surface = TerminalSurface(writer, synchronized_output=True)
+    screen = ScreenModel().apply(_keyframe(width=20, height=5), os.terminal_size((20, 5)))
+    assert screen is not None
+    outgoing = HistorySnapshot(1, "%8", 2, 0, 16, 2, ())
+    incoming = replace(outgoing, pane_id="%9")
+    surface.paint(screen, ((outgoing, (b"old history", b"old next row")),))
+    previous = stream.getvalue()
+    writer.write.reset_mock()
+
+    surface.screen_held = lambda: True
+    target = replace(screen, rows=(b"B live", *screen.rows[1:]), changed_rows=(0,), clear=False)
+    surface.paint(screen)
+    surface.paint(target)
+    surface.paint_overlays(target, ())
+    surface.paint_changed_rows(target, (), (), {0})
+    writer.write.assert_not_called()
+    assert stream.getvalue() == previous
+
+    surface.screen_held = lambda: False
+    surface.paint(target, ((incoming, (b"saved history", b"saved next row")),))
+    writer.write.assert_called_once()
+    rendered = writer.write.call_args.args[0]
+    assert b"B live" in rendered and b"saved history" in rendered and b"row-4" in rendered
+    assert b"\033[2J" not in rendered
+    assert rendered.startswith(b"\033[?2026h") and rendered.endswith(b"\033[?2026l")
+
+
 def test_terminal_surface_reasserts_cached_cursor_without_repainting():
     screen = ScreenModel().apply(
         ClientScreenUpdateDecoder().feed(encode_update(_keyframe(width=12, height=3)))[

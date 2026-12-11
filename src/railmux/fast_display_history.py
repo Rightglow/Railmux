@@ -46,6 +46,7 @@ _HISTORY_INITIAL_LINES = 2000
 _HISTORY_PAGE_LINES = 2000
 _HISTORY_LOAD_AHEAD_LINES = 120
 _HISTORY_PREFETCH_TIMEOUT = 6.0
+_HISTORY_SWITCH_TIMEOUT = 0.4
 _HISTORY_DEEP_TIMEOUT = 10.0
 _HISTORY_CONTENT_PANES = 8
 _TIMELINE_MIN_UNIQUE_VOTES = 3
@@ -164,7 +165,8 @@ class HistoryCaptureWorker:
                         request_id,
                         max_lines,
                         claude_history_policy=job.claude_history_policy,
-                        use_topology_cache=True,
+                        # A routing batch can complete a session switch.
+                        use_topology_cache=False,
                     )
             except Exception:
                 if job.kind == "snapshot":
@@ -368,6 +370,9 @@ class LocalHistoryView:
         self.prefetch_started = 0.0
         self.visible_routes: tuple[HistorySnapshot, ...] = ()
         self._routes_ready = False
+        self.switch_deadline: float | None = None
+        self._switch_origin: frozenset[tuple[str, int]] = frozenset()
+        self._switch_screen_updated = False
         self.content_cache: dict[str, HistorySnapshot] = {}
         self._unverified_after_reconnect: set[str] = set()
         self.route_epoch = 1
@@ -405,6 +410,8 @@ class LocalHistoryView:
         return request_id
 
     def begin_prefetch(self, now: float, *, force: bool = False) -> bytes:
+        if self.switch_deadline is not None and not self._switch_screen_updated:
+            return b""
         if (
             not force
             and self.prefetch_pending_id is not None
@@ -420,6 +427,7 @@ class LocalHistoryView:
         self.prefetch_pending_id = request_id
         self.prefetch_pending_epoch = self.route_epoch
         self.prefetch_started = now
+        self._switch_screen_updated = False
         self._prefetch_requests += 1
         return encode_history_prefetch(request_id, _HISTORY_PREFETCH_LINES)
 
@@ -432,6 +440,14 @@ class LocalHistoryView:
         self.prefetch_pending_id = None
         self.prefetch_pending_epoch = None
         self.prefetch_started = 0.0
+        switching = self.switch_deadline is not None
+        if switching:
+            destinations = self._route_identities(batch.snapshots)
+            # A status/sidebar redraw can precede the actual window switch.
+            # A missing old route alone does not establish a destination.
+            if not destinations.difference(self._switch_origin):
+                return HistoryAction()
+            self._end_switch()
         # Replacement is atomic: hidden/removed panes immediately stop being
         # pointer targets, while their bounded text may remain reusable.
         self.visible_routes = batch.snapshots
@@ -444,7 +460,7 @@ class LocalHistoryView:
             for route in self.visible_routes
             if route.pane_id is not None
         }
-        restore_live = False
+        restore_live = switching
         render_history = False
         for pane_id, viewport in tuple(self.viewports.items()):
             route = routes.get(pane_id)
@@ -785,6 +801,8 @@ class LocalHistoryView:
 
     def invalidate_routes(self) -> bool:
         """Drop pointer authority while remembering per-pane scroll positions."""
+        was_switching = self.switch_deadline is not None
+        self._end_switch()
         for pane_id, viewport in self.viewports.items():
             self._stash_viewport(pane_id, viewport)
         was_active = self._clear_active_viewports()
@@ -796,7 +814,50 @@ class LocalHistoryView:
         self.prefetch_pending_id = None
         self.prefetch_pending_epoch = None
         self.prefetch_started = 0.0
-        return was_active
+        return was_active or was_switching
+
+    def _end_switch(self) -> None:
+        self.switch_deadline = None
+        self._switch_origin = frozenset()
+        self._switch_screen_updated = False
+
+    def switch_screen_updated(self) -> None:
+        if self.switch_deadline is not None:
+            self._switch_screen_updated = True
+
+    @property
+    def switch_needs_capture(self) -> bool:
+        return self._switch_screen_updated and self.prefetch_pending_id is None
+
+    def expire_switch(self, now: float) -> HistoryAction:
+        if self.switch_deadline is None or now < self.switch_deadline:
+            return HistoryAction()
+        self._end_switch()
+        return HistoryAction(restore_live=True, refresh_routes=True)
+
+    @staticmethod
+    def _route_identities(routes: tuple[HistorySnapshot, ...]) -> frozenset[tuple[str, int]]:
+        return frozenset(
+            (route.pane_id, route.route_generation)
+            for route in routes if route.pane_id is not None
+        )
+
+    def _invalidate_for_click(self, event: SgrMouseEvent, now: float | None) -> bool:
+        deadline = self.switch_deadline
+        routes_known = self._routes_ready or deadline is not None
+        origin = (
+            self._switch_origin
+            if deadline is not None
+            else self._route_identities(self.visible_routes)
+        )
+        restore = self.invalidate_routes()
+        if event.button & 3 == 0 and routes_known and self._saved_viewports:
+            self._switch_origin = origin
+            if deadline is None:
+                started = time.monotonic() if now is None else now
+                deadline = started + _HISTORY_SWITCH_TIMEOUT
+            self.switch_deadline = deadline
+        return restore
 
     def mark_reconnected(self) -> bool:
         """Preserve bounded text but distrust it until fresh routes re-anchor."""
@@ -1217,7 +1278,7 @@ class LocalHistoryView:
             changes_page = (
                 event.pressed and not event.button & 32 and not event.button & 64
             )
-            restore_live = self.invalidate_routes() if changes_page else False
+            restore_live = self._invalidate_for_click(event, now) if changes_page else False
             return HistoryAction(
                 forwarded_input=event.raw,
                 restore_live=restore_live,
@@ -1272,7 +1333,7 @@ class LocalHistoryView:
                     forwarded_input=event.raw,
                     refresh_routes=True,
                 )
-            restore_live = self.invalidate_routes()
+            restore_live = self._invalidate_for_click(event, now)
             self._forwarded_pointer_capture = True
             self._suppress_forwarded_drag = False
             return HistoryAction(

@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.3.dev10] - 2026-12-11
+
+### Fixed
+
+- Switch between sessions in SSH and the native Windows client without
+  briefly showing the live bottom before restoring a saved scroll position.
+- Keep clipped Codex pinned prompts from appearing as duplicate user inputs
+  in local history, including when tool output changes the wrapping at the
+  boundary with the live viewport.
+
 ## [0.5.3.dev9] - 2026-12-11
 
 ### Fixed

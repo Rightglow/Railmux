@@ -7,6 +7,7 @@ import socket
 import struct
 import threading
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -1951,6 +1952,81 @@ def test_local_proxy_forwards_input_while_physical_output_is_blocked(monkeypatch
         assert not client._renderer.writer.idle
     finally:
         release.set()
+        client.close()
+        child_socket.close()
+        os.close(input_read)
+        os.close(input_write)
+        os.close(output_fd)
+
+
+def test_local_proxy_presents_session_switch_with_restored_history_in_one_paint(monkeypatch):
+    monkeypatch.setattr(windows_attach_relay, "_terminal_size", lambda _fd: (80, 24))
+    monkeypatch.setattr(windows_attach_relay, "_child_status", lambda _pid: None)
+    monkeypatch.setattr(windows_attach_relay, "_stop_child", lambda _pid: 0)
+    input_read, input_write = os.pipe()
+    output_fd = os.open(os.devnull, os.O_WRONLY)
+    proxy_socket, child_socket = socket.socketpair()
+    proxy_fd = proxy_socket.detach()
+    os.set_blocking(proxy_fd, False)
+    child_socket.settimeout(1.0)
+    client = windows_attach_relay.LocalPtyClient(
+        999999, proxy_fd, stdin_fd=input_read, stdout_fd=output_fd,
+    )
+    renderer = client._renderer
+    renderer.surface.paint = MagicMock(wraps=renderer.surface.paint)
+    rows = tuple(f"history-{number}".encode() for number in range(20))
+    pane_a = HistorySnapshot(1, "%8", 20, 0, 60, 3, rows)
+    pane_b = HistorySnapshot(1, "%9", 20, 0, 60, 3, ())
+    click = SgrMouseEvent(b"switch", 0, 5, 2, True)
+    release = SgrMouseEvent(b"release", 0, 5, 2, False)
+    wheel = SgrMouseEvent(b"up", 64, 30, 2, True)
+    try:
+        renderer.feed(b"\033[1;1HA-live")
+        renderer.paint_due(time.monotonic(), force=True)
+        assert renderer.writer.wait_idle(1.0)
+        _install_local_history_snapshot(client, pane_a)
+        client._apply_history_action(client._history.wheel(wheel))
+        renderer.paint_due(time.monotonic(), force=True)
+        assert renderer.writer.wait_idle(1.0)
+        saved_rows = client._history.overlays()[0][1]
+        client._session_id = "$4"
+        client._history_worker = MagicMock()
+        client._history_worker.drain.return_value = ()
+        client._leave_pty_catchup(time.monotonic())
+
+        for destination, live, expected_rows in (
+            (pane_b, b"B-live", None),
+            (pane_a, b"A-live-new", saved_rows),
+        ):
+            renderer.surface.paint.reset_mock()
+            client._apply_history_action(client._history.pointer_event(click))
+            client._apply_history_action(client._history.pointer_event(release))
+            assert child_socket.recv(len(click.raw) + len(release.raw)) == click.raw + release.raw
+            client.pump(0.0)
+            renderer.surface.paint.assert_not_called()
+            assert client._history.prefetch_pending_id is None
+
+            child_socket.sendall(b"\033[1;1H\033[2K" + live)
+            client.pump(0.0)
+            renderer.surface.paint.assert_not_called()
+            request_id = client._history.prefetch_pending_id
+            assert request_id is not None
+
+            client._accept_history_result(HistoryBatch(request_id, (
+                replace(destination, request_id=request_id),
+            )))
+            renderer._next_frame = 0.0
+            client.pump(0.0)
+            renderer.surface.paint.assert_called_once()
+            screen, overlays = renderer.surface.paint.call_args.args[:2]
+            assert live in screen.rows[0]
+            if expected_rows is None:
+                assert not overlays
+            else:
+                assert overlays[0][1] == expected_rows
+        assert renderer.writer.wait_idle(1.0)
+    finally:
+        client._history_worker = None
         client.close()
         child_socket.close()
         os.close(input_read)

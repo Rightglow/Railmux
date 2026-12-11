@@ -2178,15 +2178,18 @@ def _transcript_screen_seam(
     return _TranscriptSeam(first + keep)
 
 
-def _codex_pinned_prompt_matches(first_text: str, label: str, width: int) -> bool:
+def _codex_pinned_prompt_matches(
+    first_text: str, label: str, width: int, *, clipped_only: bool = False,
+) -> bool:
     """Return True when *first_text* is Codex's pinned header for *label*."""
     if not first_text.startswith("› "):
         return False
-    rendered = _OVERLAP_STYLE_RE.sub(
-        b"", render_codex_prompt(label, width),
-    ).decode("utf-8", errors="replace").rstrip()
-    if first_text == rendered:
-        return True
+    if not clipped_only:
+        rendered = _OVERLAP_STYLE_RE.sub(
+            b"", render_codex_prompt(label, width),
+        ).decode("utf-8", errors="replace").rstrip()
+        if first_text == rendered:
+            return True
     # Transcript wrapping can introduce or drop spaces at CJK or long-token
     # wrap boundaries, so compare whitespace-free text like overlap matching.
     first_body = first_text[2:]
@@ -2195,7 +2198,7 @@ def _codex_pinned_prompt_matches(first_text: str, label: str, width: int) -> boo
     if not compact_first or not compact_label:
         return False
     if compact_first == compact_label:
-        return True
+        return not clipped_only
     if first_body.endswith("…"):
         prefix = _OVERLAP_SPACE_RE.sub("", first_body[:-1])
         first_width = sum(_display_width(char) for char in first_text)
@@ -2210,40 +2213,77 @@ def _codex_pinned_prompt_matches(first_text: str, label: str, width: int) -> boo
     return False
 
 
-def _codex_screen_has_pinned_prompt(
+def _codex_seam_without_pinned_prompt(
     transcript: Sequence[bytes], screen: Sequence[bytes], kept: int, width: int,
-) -> bool:
-    """Confirm that the first native row repeats a prompt before the seam."""
+    *, codex_wrapping: bool,
+) -> _TranscriptSeam | None:
+    """Return the body seam when the first native row is a repeated prompt."""
     if len(screen) < 4 or width < 16:
-        return False
+        return None
     first = _OVERLAP_STYLE_RE.sub(b"", screen[0]).decode(
         "utf-8", errors="replace",
     ).rstrip()
     if not first.startswith("› "):
-        return False
+        return None
     # A real user row participates in the overlap and moves the seam. The
     # pinned row precedes the body in the viewport only (or can poison a
     # single-anchor seam match with a competing earlier anchor).
-    skip_kept = _transcript_screen_seam(transcript, screen[1:]).transcript_rows
-    if skip_kept == len(transcript):
-        return False
-    label = codex_prompt_before(transcript, skip_kept)
-    if not label or not _codex_pinned_prompt_matches(first, label, width):
-        return False
-    if kept == len(transcript) or skip_kept == kept:
-        return True
+    body_seam = _transcript_screen_seam(
+        transcript, screen[1:], codex_wrapping=codex_wrapping,
+    )
+    body_start = body_seam.transcript_rows
+    unaligned = body_start == len(transcript) and not body_seam.screen_rows
+    if unaligned and (not codex_wrapping or kept != body_start):
+        return None
+    # A mid-row seam can cover the start of the first projected body row.
+    prompt_context_end = body_start - bool(body_seam.last_row_chars)
+    label = codex_prompt_before(transcript, prompt_context_end)
+    if not label or not _codex_pinned_prompt_matches(
+        first, label, width, clipped_only=unaligned,
+    ):
+        return None
+    if not unaligned and (kept == len(transcript) or body_start == kept):
+        return body_seam
     # Even if a pinned prompt sat close enough to join the body anchor group,
     # any non-empty transcript body between that prompt and screen[1:] proves
     # screen[0] is a pinned header rather than a live user turn row.
     prompt_end = None
-    for idx in range(min(skip_kept, len(transcript)) - 1, -1, -1):
+    for idx in range(prompt_context_end - 1, -1, -1):
         prompt = _codex_prompt(transcript, idx)
-        if prompt is not None and prompt[0] <= skip_kept:
+        if prompt is not None and prompt[0] <= prompt_context_end:
             prompt_end = prompt[0]
             break
     if prompt_end is None:
-        return False
-    return any(_overlap_text(row) for row in transcript[prompt_end:skip_kept])
+        return None
+    if unaligned:
+        # Live tool output can add rows or wrap differently, so its anchors
+        # may preserve order without agreeing on a global splice. Recognize
+        # only a clipped copy of the latest prompt backed by two distinct
+        # body anchors, and leave the unaligned body intact.
+        search_start = max(0, body_start - max(
+            _OVERLAP_MIN_SEARCH_ROWS, _OVERLAP_SEARCH_SCREENS * len(screen),
+        ))
+        preceding = "".join(map(_overlap_text, transcript[search_start:prompt_end]))
+        body = "".join(map(_overlap_text, transcript[max(search_start, prompt_end):body_start]))
+        searchable = preceding + body
+        earliest_end: int | None = None
+        for row in screen[1:]:
+            text = _overlap_text(row)
+            if len(text) < _OVERLAP_ANCHOR_CHARS or searchable.count(text) != 1:
+                continue
+            start = searchable.index(text)
+            if start < len(preceding):
+                continue
+            if earliest_end is not None and start >= earliest_end:
+                return body_seam
+            end = start + len(text)
+            earliest_end = end if earliest_end is None else min(earliest_end, end)
+        return None
+    if body_seam.last_row_chars or any(
+        _overlap_text(row) for row in transcript[prompt_end:prompt_context_end]
+    ):
+        return body_seam
+    return None
 
 
 _DEVIN_RULE_TOP_RE = re.compile(r"^─{10,}(?: .+ ─+)?$")
@@ -2595,17 +2635,14 @@ def _capture_pane_history(
             codex_alternate and pane.codex_history_policy == "local" and not pane.canonical_history
         )
         seam = _transcript_screen_seam(transcript_entry.rows, current_raw, codex_wrapping=codex_wrapping)
-        if (
-            codex_alternate
-            and seam.screen_rows == 0
-            and _codex_screen_has_pinned_prompt(
+        if codex_alternate and seam.screen_rows == 0:
+            body_seam = _codex_seam_without_pinned_prompt(
                 transcript_entry.rows, current_raw, seam.transcript_rows, pane.width,
+                codex_wrapping=codex_wrapping,
             )
-        ):
-            current_raw = current_raw[1:]
-            seam = _transcript_screen_seam(
-                transcript_entry.rows, current_raw, codex_wrapping=codex_wrapping,
-            )
+            if body_seam is not None:
+                current_raw = current_raw[1:]
+                seam = body_seam
         current_raw = current_raw[seam.screen_rows:]
         trimmed = len(transcript_entry.rows) - seam.transcript_rows
         transcript_lines = transcript_entry.rows[:seam.transcript_rows]

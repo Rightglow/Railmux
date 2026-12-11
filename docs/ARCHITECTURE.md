@@ -505,6 +505,16 @@ immediately, while input, resize, and reconnect retain their existing
 fail-closed cancellation paths. The per-read one-direction bound applies only
 to wheel input still forwarded to sidebar/modal or another remote owner; it
 must never discard locally owned agent-history distance.
+
+A sidebar or status-line click with a saved history viewport forwards input
+immediately and holds the last completed screen paint. A screen update
+triggers a fresh route capture. Once the capture identifies the destination,
+the client paints its latest screen with the restored viewport in the same
+repaint. Captures without a new route keep the hold until a later update or
+the 400 ms deadline. If the destination cannot be confirmed in time, the
+client paints live and refreshes the routes. Incoming output continues to
+advance the screen model throughout the wait.
+
 On native Windows, a content-only frame still being committed to the physical
 terminal does not invalidate the geometry of the last frame already visible to
 the user, so wheel routing may continue against that exact presented screen.
@@ -691,8 +701,11 @@ the history splice align when the visible screen begins inside a record.
 
 Before appending Codex's alternate-screen body to the transcript, capture
 checks whether the first row repeats the prompt preceding the matched seam.
-It omits that row from the history timeline only if the same body aligns
-without it. A real user turn at the seam participates in the alignment.
+It omits that row when the body aligns without it. If live tool output
+prevents a shared seam, it can omit a clipped copy of the latest prompt
+when two unique body anchors still match that turn in order. In that case
+the unmatched body remains in the timeline. A real user turn at the seam
+participates in the alignment.
 When the first two visible body rows uniquely identify a continuation in
 the middle of a projected row, capture keeps the matching text in its styled
 transcript rows. It switches to the native rows at a shared wrap boundary or

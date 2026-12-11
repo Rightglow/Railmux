@@ -2570,10 +2570,21 @@ def test_local_history_preserves_and_reanchors_scroll_position_across_session_sw
     assert saved_offset_a > 0
 
     # 2. Click sidebar to switch to session B (%9).
-    click_b = view.pointer_event(SgrMouseEvent(b"sidebar-b", 0, 5, 2, True))
+    click_b = view.pointer_event(SgrMouseEvent(b"sidebar-b", 0, 5, 2, True), now=2.0)
     assert click_b.restore_live is True and click_b.refresh_routes is True
     assert not view.active
+    assert view.switch_deadline is not None
+    assert not view.begin_prefetch(2.0)
 
+    # A sidebar redraw can arrive while the previous pane is still selected.
+    view.switch_screen_updated()
+    old_request = InputFrameDecoder().feed(view.begin_prefetch(2.05))[0]
+    old_id, _ = decode_history_prefetch(old_request.data)
+    old_action = view.accept_prefetch(HistoryBatch(old_id, (replace(snap_a1, request_id=old_id),)))
+    assert old_action == HistoryAction()
+    assert view.switch_deadline is not None and not view.active
+
+    view.switch_screen_updated()
     req2 = InputFrameDecoder().feed(view.begin_prefetch(2.0))[0]
     req2_id, _ = decode_history_prefetch(req2.data)
     lines_b = tuple(f"b-line-{i:02d}".encode() for i in range(25))
@@ -2583,6 +2594,7 @@ def test_local_history_preserves_and_reanchors_scroll_position_across_session_sw
     )
     act_b = view.accept_prefetch(HistoryBatch(req2_id, (snap_b1,)))
     assert act_b.render_history is False and not view.active
+    assert act_b.restore_live and view.switch_deadline is None
 
     # Scroll session B as well so both sessions hold independent positions.
     assert view.wheel(wheel_up).render_history
@@ -2590,7 +2602,8 @@ def test_local_history_preserves_and_reanchors_scroll_position_across_session_sw
     saved_lines_b = view.overlays()[0][1]
 
     # 3. Click sidebar to return to session A (%8), which streamed 4 new lines while hidden.
-    view.pointer_event(SgrMouseEvent(b"sidebar-a", 0, 5, 1, True))
+    view.pointer_event(SgrMouseEvent(b"sidebar-a", 0, 5, 1, True), now=3.0)
+    view.switch_screen_updated()
     req3 = InputFrameDecoder().feed(view.begin_prefetch(3.0))[0]
     req3_id, _ = decode_history_prefetch(req3.data)
     lines_a_grown = lines_a + tuple(f"a-new-{i}".encode() for i in range(4))
@@ -2600,13 +2613,15 @@ def test_local_history_preserves_and_reanchors_scroll_position_across_session_sw
     )
     act_a = view.accept_prefetch(HistoryBatch(req3_id, (snap_a2,)))
     assert act_a.render_history is True
+    assert act_a.restore_live and view.switch_deadline is None
     assert view.active is True
     assert view.overlays()[0][1] == saved_lines_a
     assert view.viewports["%8"].offset == saved_offset_a + 4
 
     # 4. Pressing Esc (cancel) on A forgets A's saved scroll, but preserves B's saved scroll.
     assert view.cancel() is True
-    view.pointer_event(SgrMouseEvent(b"sidebar-b2", 0, 5, 2, True))
+    view.pointer_event(SgrMouseEvent(b"sidebar-b2", 0, 5, 2, True), now=4.0)
+    view.switch_screen_updated()
     req4 = InputFrameDecoder().feed(view.begin_prefetch(4.0))[0]
     req4_id, _ = decode_history_prefetch(req4.data)
     snap_b2 = HistorySnapshot(
@@ -2618,7 +2633,8 @@ def test_local_history_preserves_and_reanchors_scroll_position_across_session_sw
     assert view.overlays()[0][1] == saved_lines_b
 
     # Switching back to A now opens live (because Esc cleared A's saved position).
-    view.pointer_event(SgrMouseEvent(b"sidebar-a2", 0, 5, 1, True))
+    view.pointer_event(SgrMouseEvent(b"sidebar-a2", 0, 5, 1, True), now=5.0)
+    view.switch_screen_updated()
     req5 = InputFrameDecoder().feed(view.begin_prefetch(5.0))[0]
     req5_id, _ = decode_history_prefetch(req5.data)
     snap_a3 = HistorySnapshot(
@@ -2627,6 +2643,41 @@ def test_local_history_preserves_and_reanchors_scroll_position_across_session_sw
     )
     act_a3 = view.accept_prefetch(HistoryBatch(req5_id, (snap_a3,)))
     assert act_a3.render_history is False and not view.active
+
+
+def test_history_switch_wait_is_bounded_and_applies_only_with_a_saved_position():
+    view = LocalHistoryView()
+    view.begin_prefetch(1.0)
+    request_id = view.prefetch_pending_id
+    assert request_id is not None
+    rows = tuple(f"row {number}".encode() for number in range(20))
+    pane = HistorySnapshot(request_id, "%8", 30, 0, 40, 3, rows)
+    view.accept_prefetch(HistoryBatch(request_id, (pane,)))
+    left = SgrMouseEvent(b"sidebar", 0, 5, 2, True)
+    release = SgrMouseEvent(b"release", 0, 5, 2, False)
+    assert view.pointer_event(left, now=2.0).forwarded_input == left.raw
+    assert view.switch_deadline is None
+    view.pointer_event(release, now=2.0)
+    view.begin_prefetch(2.0)
+    request_id = view.prefetch_pending_id
+    assert request_id is not None
+    view.accept_prefetch(HistoryBatch(request_id, (replace(pane, request_id=request_id),)))
+
+    assert view.wheel(SgrMouseEvent(b"up", 64, 40, 2, True)).render_history
+    view.pointer_event(left, now=3.0)
+    deadline = view.switch_deadline
+    assert deadline is not None
+    view.switch_screen_updated()
+    view.begin_prefetch(3.1)
+    request_id = view.prefetch_pending_id
+    assert request_id is not None
+    assert view.accept_prefetch(HistoryBatch(request_id, ())) == HistoryAction()
+    view.pointer_event(release, now=3.1)
+    view.pointer_event(left, now=3.2)
+    assert view.switch_deadline == deadline
+    assert view.expire_switch(3.2) == HistoryAction()
+    assert view.expire_switch(deadline) == HistoryAction(restore_live=True, refresh_routes=True)
+    assert view.switch_deadline is None and view.begin_prefetch(deadline)
 
 
 def test_local_history_discards_saved_scroll_position_on_resize_or_generation_change():
