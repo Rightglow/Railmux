@@ -2504,7 +2504,7 @@ def test_codex_history_pins_the_prompt_for_the_visible_turn_without_shifting_lin
     for _ in range(4):
         assert view.wheel(wheel).render_history
     _, visible = view.overlays()[0]
-    assert visible[0].startswith(b"\033[1;2;48;5;8m\xe2\x80\xba \033[0;48;5;8m")
+    assert visible[0].startswith(b"\033[1;2;48;5;238m\xe2\x80\xba \033[0;48;5;238m")
     assert visible[0].endswith(b"\033[0m")
     assert b"Latest question with more context" in visible[0]
     plain_header = _SGR_STYLE_RE.sub(b"", visible[0]).decode()
@@ -2513,7 +2513,7 @@ def test_codex_history_pins_the_prompt_for_the_visible_turn_without_shifting_lin
 
     # Truncated CJK prompt also fills exact pane width with gray background.
     cjk_header = render_codex_prompt("向上滚动历史的时候第一行缩略应该有灰色背景测试", 24)
-    assert cjk_header.startswith(b"\033[1;2;48;5;8m\xe2\x80\xba \033[0;48;5;8m")
+    assert cjk_header.startswith(b"\033[1;2;48;5;238m\xe2\x80\xba \033[0;48;5;238m")
     assert cjk_header.endswith(b"\033[0m")
     cjk_plain = _SGR_STYLE_RE.sub(b"", cjk_header).decode()
     assert "…" in cjk_plain and sum(_display_width(ch) for ch in cjk_plain) == 24

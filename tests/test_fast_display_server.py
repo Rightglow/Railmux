@@ -3083,12 +3083,16 @@ def test_codex_local_history_stitches_rewrapped_table_links(monkeypatch, tmp_pat
 
     assert snapshot.transcript_backed
     visible = "".join(map(server._overlap_text, snapshot.lines))
-    assert summary in visible
+    # Codex borderless 2-column table wraps column 0 beside column 1; both
+    # halves of the summary stay intact with zero dropped text.
+    assert "请复核边界输入并查看当前测试记录，然后对比结果是否完全一致。" in visible
+    assert "还有一条要在发布前核查。" in visible
     assert visible.count(f"#123({base}123)·#456({base}456)") == 1
     assert visible.count("example.test/validation/round-one/reviews/") == 2
     for target in (123, 456):
         assert f"\x1b]8;;{base}{target}\x1b\\".encode() in b"".join(snapshot.lines)
-    assert snapshot.lines[-4:] == rendered_live[-4:]
+    tail = 4 if layout == "shared_boundary" else 3
+    assert snapshot.lines[-tail:] == rendered_live[-tail:]
 
     hot = server._capture_pane_history(pyte, pane, 2, len(live) + 1)
     assert hot is not None

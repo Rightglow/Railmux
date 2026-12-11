@@ -11,6 +11,8 @@ from railmux.codex_transcript import (
     CODEX_LIST_BULLET,
     CODEX_LIST_NUMBER,
     CODEX_QUOTE_PINK,
+    CODEX_TABLE_HEADER,
+    CODEX_TABLE_SEP,
     CODEX_USER_BG,
     render_codex_native,
 )
@@ -313,3 +315,47 @@ def test_codex_user_messages_render_with_gray_background_and_full_width_padding(
     for row in bg_rows:
         plain = _STYLE.sub("", row.decode("utf-8"))
         assert len(plain) == 60
+
+
+def test_codex_tui_parity_tables_rules_tasks_strikethrough_and_prompt_extraction() -> None:
+    from railmux.transcript import STRIKETHROUGH, STRIKETHROUGH_OFF
+
+    records = [
+        {"type": "session_meta", "payload": {"cwd": "/w", "cli_version": "0.167.0"}},
+        _user("Hidden context block\n## My request for Codex:\nCheck the table and tasks"),
+        _agent(
+            "Keep ~~deprecated~~ and *emphasized* text.\n\n"
+            "---\n\n"
+            "- [ ] pending task\n"
+            "- [x] finished task\n\n"
+            "```md\n"
+            "- [ ] literal fenced task\n"
+            "---\n"
+            "```\n\n"
+            "| Owner | Status |\n"
+            "| --- | --- |\n"
+            "| Yiyun | Migrated H3 to Modeling V2 with SM100 fusion and ongoing runtime work. |\n"
+            "| Kanghwan | Checkpoint loader merged; Rubin recipe PR pending. |"
+        ),
+    ]
+    projected = "".join(
+        render_codex_native([json.dumps(r, ensure_ascii=False) + "\n" for r in records], width=76)
+    )
+    plain_rows = [_STYLE.sub("", row) for row in projected.splitlines()]
+
+    assert not any("Hidden context block" in row for row in plain_rows)
+    assert any("› Check the table and tasks" in row for row in plain_rows)
+
+    assert f"{STRIKETHROUGH}deprecated{STRIKETHROUGH_OFF}" in projected
+    assert "\033[3memphasized\033[23m" in projected
+    assert "  ———" in plain_rows
+    assert any("  ☐ pending task" in row for row in plain_rows)
+    assert any("  ☑ finished task" in row for row in plain_rows)
+    assert any("  - [ ] literal fenced task" in row for row in plain_rows)
+
+    assert f"\033[1m{CODEX_TABLE_HEADER}Owner" in projected
+    assert f"{CODEX_TABLE_SEP}━" in projected
+    assert f"{CODEX_TABLE_SEP}─" in projected
+    assert any("━━━" in row and "  " in row for row in plain_rows)
+    assert any("───" in row and "  " in row for row in plain_rows)
+    assert not any("┌" in row or "Owner:" in row for row in plain_rows)

@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.3.dev8] - 2026-12-11
+
+### Improved
+
+- Systematically align Codex Local history rendering with `openai/codex`
+  `rust-v0.167.0` (`codex-rs/tui`) source:
+  - Replace boxed/card table fallback in `codex_transcript.py` with Codex's
+    borderless aligned table renderer (`_codex_markdown_table`: bold gold
+    header `rgb(249,226,175)`, `38;5;238` `━`/`─` separators, 2-space column
+    gap, 1-space cell padding, compact-column-preserving width allocation,
+    and CJK-aware wrapping), keeping tables pixel-aligned across the live
+    seam while leaving Claude Code boxed tables unchanged.
+  - Render inline `~~strikethrough~~` (SGR 9/29), Markdown thematic breaks
+    (`---`/`***`/`___` → `———`), and Codex `0.167+` task list checkboxes
+    (`☐` / `☑`, untouched inside fenced code blocks).
+  - Extract the user request after `## My request for Codex:` in
+    `codex_transcript.py:user()` (matching `user_prompt.rs`) so hidden
+    context prefixes do not leak into Local history.
+  - Align the pinned top prompt bar background (`render_codex_prompt`) to
+    `48;5;238`, matching both live Codex `0.167+` (under OSC 11 dark theme)
+    and scrolled user-input gray boxes.
+
+This release uses SSH display protocol v19, compatible with Railmux 0.5.1 and 0.5.2.
+
 ## [0.5.3.dev7] - 2026-12-11
 
 ### Fixed

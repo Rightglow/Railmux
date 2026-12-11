@@ -38,9 +38,18 @@ from railmux.transcript import (
     _flatten_output_text,
     _link,
     _markdown_inline,
+    _TABLE_MAX_ROWS,
+    _pad_cell,
+    _close_fragments,
+    _hidden_rows,
     _markdown_lines,
     _sanitize_text,
+    _table_alignments,
+    _table_cells,
+    _vertical_table,
+    _visible_width,
     _wrap_rows as _wrap_rows_base,
+    _wrap_styled,
 )
 
 def _wrap_rows(rows: list[str], width: int | None, prefix: int) -> list[str]:
@@ -56,6 +65,9 @@ CODEX_QUOTE_PINK = "\033[38;5;225m"
 CODEX_LIST_BULLET = "\033[38;5;116m"
 CODEX_LIST_NUMBER = "\033[38;5;12m"
 CODEX_USER_BG = "\033[48;5;238m"
+CODEX_TABLE_HEADER = "\033[38;2;249;226;175m"
+CODEX_TABLE_SEP = "\033[38;5;238m"
+_PROMPT_REQUEST_BEGIN = "## My request for Codex:"
 _QUOTE_UNORDERED_RE = re.compile(r"^(\s*)[-*](\s+)(.*)$")
 _QUOTE_ORDERED_RE = re.compile(r"^(\s*)(\d+\.)(\s+)(.*)$")
 
@@ -145,6 +157,138 @@ def _bare_web_link(match: re.Match[str], *, fg_reset: str = FG_DEFAULT) -> str:
             break
         url = url[:-1]
     return _web_url(url, fg_reset=fg_reset) + raw[len(url):]
+
+
+def _codex_table_column_widths(
+    natural: list[int], available: int,
+) -> list[int] | None:
+    """Allocate Codex-style borderless table column widths preserving compact cols."""
+    min_width = 3
+    count = len(natural)
+    if count == 0 or available < count * min_width:
+        return None
+    widths = [max(min_width, w) for w in natural]
+    if sum(widths) <= available:
+        return widths
+    # Preserve compact columns (up to 22 cells) before shrinking narrative prose,
+    # matching codex-rs/tui markdown_render.rs::compute_column_widths.
+    floors = [min(w, 22) if w <= 22 else max(min_width, min(w, 18)) for w in widths]
+    if sum(floors) > available:
+        floors = [min_width] * count
+    excess = sum(widths) - available
+    # Pass 1: shrink columns above their preferred floor proportionally.
+    slack = [max(0, w - f) for w, f in zip(widths, floors)]
+    total_slack = sum(slack)
+    if total_slack > 0:
+        take = min(excess, total_slack)
+        taken = 0
+        for idx in range(count):
+            if slack[idx] <= 0:
+                continue
+            cut = min(slack[idx], (take * slack[idx]) // total_slack)
+            widths[idx] -= cut
+            taken += cut
+        rem = take - taken
+        order = sorted(range(count), key=lambda i: widths[i] - floors[i], reverse=True)
+        for idx in order:
+            if rem <= 0:
+                break
+            if widths[idx] > floors[idx]:
+                widths[idx] -= 1
+                rem -= 1
+        excess = sum(widths) - available
+    # Pass 2: if still over budget, shrink any column above min_width.
+    while excess > 0:
+        widest = max(range(count), key=lambda i: widths[i])
+        if widths[widest] <= min_width:
+            return None
+        widths[widest] -= 1
+        excess -= 1
+    return widths
+
+
+def _codex_markdown_table(
+    lines: list[str],
+    width: int,
+    *,
+    inline,
+    modern: bool = False,
+) -> list[str]:
+    """Render a Markdown table like codex-rs/tui (borderless ━/─ rules)."""
+    header = [inline(cell) for cell in _table_cells(lines[0])]
+    count = len(header)
+    if count == 0:
+        return []
+    alignments = _table_alignments(lines[1], count)
+    body: list[list[str]] = []
+    for line in lines[2:]:
+        cells = [inline(cell) for cell in _table_cells(line)]
+        body.append((cells + [""] * count)[:count])
+    hidden = max(0, len(body) - _TABLE_MAX_ROWS)
+    body = body[:_TABLE_MAX_ROWS]
+    # codex-rs/tui: TABLE_COLUMN_GAP = 2, TABLE_CELL_PADDING = 1
+    reserved = max(0, count - 1) * 2 + count * 2
+    available = width - reserved
+    natural = [
+        max(3, *(_visible_width(row[i]) for row in [header, *body]))
+        for i in range(count)
+    ]
+    col_widths = _codex_table_column_widths(natural, available)
+    if col_widths is None:
+        return _vertical_table(header, body, width + 2, hidden)
+
+    header_style = f"{BOLD}{CODEX_TABLE_HEADER}" if modern else BOLD
+    sep_style = CODEX_TABLE_SEP if modern else DIM
+
+    def wrap_cell(cell: str, col_w: int, *, style_prefix: str = "") -> list[str]:
+        wrapped = _close_fragments(_wrap_styled(cell, col_w, 0, cjk_breaks=True))
+        if style_prefix:
+            return [f"{style_prefix}{part}{RESET}" for part in wrapped]
+        return wrapped
+
+    def render_row(row_cells: list[str], *, is_header: bool = False) -> list[str]:
+        style_prefix = header_style if is_header else ""
+        wrapped_cols = [
+            wrap_cell(row_cells[i], col_widths[i], style_prefix=style_prefix)
+            for i in range(count)
+        ]
+        height = max((len(col) for col in wrapped_cols), default=1)
+        out: list[str] = []
+        for row_idx in range(height):
+            last_vis = -1
+            for col_idx in range(count - 1, -1, -1):
+                if row_idx < len(wrapped_cols[col_idx]) and _visible_width(wrapped_cols[col_idx][row_idx]) > 0:
+                    last_vis = col_idx
+                    break
+            if last_vis < 0:
+                out.append("")
+                continue
+            parts: list[str] = []
+            for col_idx in range(last_vis + 1):
+                piece = wrapped_cols[col_idx][row_idx] if row_idx < len(wrapped_cols[col_idx]) else ""
+                if col_idx == last_vis and alignments[col_idx] == "left":
+                    parts.append(f" {piece}")
+                else:
+                    aligned = _pad_cell(piece, col_widths[col_idx], alignments[col_idx])
+                    parts.append(f" {aligned} ")
+            out.append("  ".join(parts))
+        return out
+
+    def separator(char: str) -> str:
+        rule = "  ".join(char * (w + 2) for w in col_widths)
+        return f"{sep_style}{rule}{RESET}"
+
+    rendered: list[str] = []
+    rendered.extend(render_row(header, is_header=True))
+    rendered.append(separator("━"))
+    for idx, row_cells in enumerate(body):
+        rendered.extend(render_row(row_cells))
+        if idx + 1 < len(body):
+            rendered.append(separator("─"))
+    if hidden:
+        rendered.append(separator("─"))
+        rendered.append(_hidden_rows(hidden))
+    return rendered
 
 
 def _link_bare_urls(line: str) -> str:
@@ -383,6 +527,8 @@ class _Renderer:
         self._emit(rows)
 
     def user(self, text: str) -> None:
+        if _PROMPT_REQUEST_BEGIN in text:
+            text = text.rsplit(_PROMPT_REQUEST_BEGIN, 1)[1]
         text = _sanitize_text(_async_question_reply_text(text) or text).strip()
         if not text or text.lstrip().startswith(_CODEX_SYNTHETIC_PREFIXES):
             return
@@ -411,6 +557,9 @@ class _Renderer:
         def inline(value: str, *, bold: bool = False) -> str:
             return _codex_inline(value, bold=bold, bold_color=bold_color)
 
+        def codex_table(table_lines: list[str], table_width: int, *, inline) -> list[str]:
+            return _codex_markdown_table(table_lines, table_width, inline=inline, modern=modern)
+
         rows: list[str] = []
         for index, line in enumerate(
             _markdown_lines(
@@ -421,6 +570,9 @@ class _Renderer:
                 heading_style=heading_style,
                 bullet_prefix=bullet_prefix,
                 number_style=number_style,
+                table_renderer=codex_table,
+                rule_text="———",
+                task_checkboxes=modern,
             )
         ):
             lead = f"{_BULLET} " if index == 0 else "  "

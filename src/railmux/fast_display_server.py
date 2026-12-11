@@ -1977,7 +1977,7 @@ _LINK_END = b"\033]8;;\033\\"
 _OVERLAP_STYLE_RE = re.compile(
     rb"\x1b\[[0-9;]*m|\x1b\]8;;[^\x1b]*\x1b\\")
 _OVERLAP_SPACE_RE = re.compile(r"\s+")
-_OVERLAP_BULLET_RE = re.compile(r"^(\s*(?:[-*•◦▪](?=\s)\s*)+)")
+_OVERLAP_BULLET_RE = re.compile(r"^(\s*(?:[-*•◦▪☐☑](?=\s)\s*)+)")
 _OVERLAP_ROW_TOKEN_RE = re.compile(_OVERLAP_STYLE_RE.pattern.decode("ascii") + r"|\s+|.")
 _OVERLAP_ANCHOR_CHARS = 12
 _OVERLAP_SINGLE_ANCHOR_CHARS = 24

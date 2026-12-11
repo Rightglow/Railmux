@@ -27,9 +27,11 @@ CLAUDE_ACCENT = "\033[38;5;147m"
 CLAUDE_MUTED = "\033[38;5;244m"
 ITALIC = "\033[3m"
 UNDERLINE = "\033[4m"
+STRIKETHROUGH = "\033[9m"
 BOLD_OFF = "\033[22m"
 ITALIC_OFF = "\033[23m"
 UNDERLINE_OFF = "\033[24m"
+STRIKETHROUGH_OFF = "\033[29m"
 FG_DEFAULT = "\033[39m"
 LINK_END = "\033]8;;\033\\"
 
@@ -238,15 +240,20 @@ _MD_INLINE_RE = re.compile(
     r"(`+)(.+?)\1"
     r"|\*\*(?=\S)(.+?)(?<=\S)\*\*"
     r"|__(?=\S)(.+?)(?<=\S)__"
+    r"|~~(?=\S)(.+?)(?<=\S)~~"
     r"|(?<![\w*])\*(?=[^\s*])(.+?)(?<=[^\s*])\*(?![\w*])"
     r"|\[([^\]\n]+)\]\(([^)\s]+)\)"
+)
+_MD_RULE_RE = re.compile(
+    r"^\s*(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$"
 )
 _MD_TABLE_SEPARATOR_RE = re.compile(
     r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
 _MD_TABLE_CELL_SPLIT_RE = re.compile(r"(?<!\\)\|")
-_LIST_HANG_RE = re.compile(r" *(?:(?:[-*+•]|\d+[.)]) +)?")
+_LIST_HANG_RE = re.compile(r" *(?:(?:[-*+•☐☑]|\d+[.)]) +)?")
 _MD_UNORDERED_LIST_RE = re.compile(r"^(\s*)[-*](\s+)(.*)$")
 _MD_ORDERED_LIST_RE = re.compile(r"^(\s*)(\d+\.)(\s+)(.*)$")
+_MD_TASK_MARKER_RE = re.compile(r"^\[([ xX])\](\s+)(.*)$")
 # Zero-width escapes Railmux emits itself: SGR styles and OSC 8 links.
 _ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*m|\x1b\]8;;[^\x1b]*\x1b\\")
 _WRAP_TOKEN_RE = re.compile(
@@ -611,21 +618,23 @@ def _markdown_inline(
     """
 
     def replace(match: re.Match[str]) -> str:
-        code, strong, strong_alt, emphasis = (
-            match.group(2), match.group(3), match.group(4), match.group(5))
+        code, strong, strong_alt, strike, emphasis = (
+            match.group(2), match.group(3), match.group(4),
+            match.group(5), match.group(6),
+        )
         if code is not None:
             if bold and bold_color:
                 return f"{BOLD_OFF}{code_color}{code}{BOLD}{bold_color}"
             return f"{code_color}{code}{FG_DEFAULT}"
-        if match.group(6) is not None:
+        if match.group(7) is not None:
             return _link(
                 _markdown_inline(
-                    match.group(6),
+                    match.group(7),
                     bold=bold,
                     code_color=code_color,
                     bold_color=bold_color,
                 ),
-                match.group(7),
+                match.group(8),
             )
         if strong is not None or strong_alt is not None:
             inner = _markdown_inline(
@@ -639,6 +648,14 @@ def _markdown_inline(
             if bold_color:
                 return f"{BOLD}{bold_color}{inner}{BOLD_OFF}{FG_DEFAULT}"
             return f"{BOLD}{inner}{BOLD_OFF}"
+        if strike is not None:
+            inner_strike = _markdown_inline(
+                strike,
+                bold=bold,
+                code_color=code_color,
+                bold_color=bold_color,
+            )
+            return f"{STRIKETHROUGH}{inner_strike}{STRIKETHROUGH_OFF}"
         inner_emphasis = _markdown_inline(
             emphasis,
             bold=bold,
@@ -659,6 +676,9 @@ def _markdown_lines(
     heading_style: str = BOLD,
     bullet_prefix: str = "",
     number_style: str = "",
+    table_renderer=None,
+    rule_text: str = "",
+    task_checkboxes: bool = False,
 ) -> list[str]:
     """Approximate Claude Code's markdown rendering for sanitized text lines.
 
@@ -688,8 +708,12 @@ def _markdown_lines(
             end = index + 1
             while end < len(lines) and lines[end].lstrip().startswith("|"):
                 end += 1
-            rendered.extend(_markdown_table(lines[index - 1:end], width, inline=inline))
+            render_table = table_renderer or _markdown_table
+            rendered.extend(render_table(lines[index - 1:end], width, inline=inline))
             index = end
+            continue
+        if rule_text and _MD_RULE_RE.match(line):
+            rendered.append(rule_text)
             continue
         heading = _MD_HEADING_RE.match(line)
         if heading:
@@ -699,12 +723,20 @@ def _markdown_lines(
             if index < len(lines) and lines[index].strip():
                 rendered.append("")
             continue
-        if bullet_prefix:
+        if bullet_prefix or task_checkboxes:
             bullet = _MD_UNORDERED_LIST_RE.match(line)
             if bullet:
                 indent, space, rest = bullet.groups()
-                rendered.append(f"{indent}{bullet_prefix}{space}{inline(rest)}{RESET}")
-                continue
+                if task_checkboxes:
+                    task = _MD_TASK_MARKER_RE.match(rest)
+                    if task:
+                        checked, t_space, t_rest = task.groups()
+                        box = "☑" if checked in ("x", "X") else "☐"
+                        rendered.append(f"{indent}{box}{t_space}{inline(t_rest)}{RESET}")
+                        continue
+                if bullet_prefix:
+                    rendered.append(f"{indent}{bullet_prefix}{space}{inline(rest)}{RESET}")
+                    continue
         if number_style:
             ordered = _MD_ORDERED_LIST_RE.match(line)
             if ordered:

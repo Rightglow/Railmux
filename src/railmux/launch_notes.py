@@ -17,7 +17,7 @@ _HIGHLIGHTS = {
     "0.5.3": (
         "Fix Windows status-bar click lease upgrades (v9/v10 to v13), widen the bottom-left «/» target, and keep status clicks live during streaming.",
         "Speed up native Windows wheel scrolling (Native and Local history) and forward Notification sound bells cleanly.",
-        "Add Codex/Devin default model options, answer tmux OSC 10/11 color queries (fixes /usage heatmap), and polish Codex Local history colors, user-input gray boxes, and seam stitching.",
+        "Add Codex/Devin default model options, answer tmux OSC 10/11 color queries (fixes /usage heatmap), and align Codex Local history with Codex 0.167+ TUI (borderless tables, colors, gray user boxes, tasks, and seamless stitching).",
     ),
     "0.5.2": (
         "Press F9 or click «/» at bottom-left to toggle only the sidebar (keeps splits) with auto agent pane headers.",
