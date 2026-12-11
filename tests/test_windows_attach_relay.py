@@ -2024,7 +2024,8 @@ def test_local_proxy_presents_session_switch_with_restored_history_in_one_paint(
                 assert not overlays
             else:
                 assert overlays[0][1] == expected_rows
-        assert renderer.writer.wait_idle(1.0)
+            # The next click starts from the frame that reached the terminal.
+            assert renderer.writer.wait_idle(1.0)
     finally:
         client._history_worker = None
         client.close()
