@@ -1143,7 +1143,9 @@ token, resolution phase, and (after proof) provider UUID. Commands,
 environment, prompts, transcripts, and credentials are forbidden.
 
 The lifecycle is `launching -> unresolved -> resolved`. Startup may adopt only
-a marker whose live immutable tmux objects and supported mode validate. A live
+a marker whose live immutable tmux objects and supported mode validate. The
+exact marker supplies the working directory even when tmux cannot read the
+live pane's current path. Legacy discovery requires that live path. A live
 different outer owner fences concurrent Railmux windows; if that exact owner
 pane is absent from a successful full-server snapshot, a new instance may take
 over only after a crash-safe compare/write/readback owner claim. Snapshot or

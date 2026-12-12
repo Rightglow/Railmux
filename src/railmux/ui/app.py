@@ -8555,31 +8555,38 @@ class App:
         marker_governed: set[str] = set()
         for line in out.splitlines():
             parts = line.split("\t", 6)
-            if len(parts) not in (2, 3, 4, 7) or not parts[0] or not parts[1]:
+            if len(parts) not in (2, 3, 4, 7) or not parts[0]:
                 continue
-            try:
-                created = int(parts[2]) if len(parts) >= 3 and parts[2] else 0
-            except ValueError:
-                created = 0
-            live[parts[0]] = (Path(parts[1]), created)
+            name, pane_cwd = parts[:2]
             if len(parts) == 7:
                 if parts[3] and parts[4]:
-                    live_objects[parts[0]] = (parts[3], parts[4])
+                    live_objects[name] = (parts[3], parts[4])
                 if parts[5]:
                     # Presence alone fences every legacy adoption path. A
                     # corrupt/newer v2 marker is unresolved authority, never a
                     # reason to fall back to ownerless name/cwd inference.
-                    marker_governed.add(parts[0])
+                    marker_governed.add(name)
                 marker = orphan_marker.decode(parts[5])
                 if marker is not None:
-                    orphan_stamps[parts[0]] = marker
+                    orphan_stamps[name] = marker
                 legacy_raw = parts[6]
             else:
                 legacy_raw = parts[3] if len(parts) == 4 else ""
+
+            # tmux may be unable to read the provider's cwd. An exact marker
+            # carries its own cwd, while legacy discovery requires a live cwd.
+            if pane_cwd:
+                try:
+                    created = int(parts[2]) if len(parts) >= 3 and parts[2] else 0
+                except ValueError:
+                    created = 0
+                live[name] = (Path(pane_cwd), created)
+            elif name not in orphan_stamps:
+                continue
             if legacy_raw:
                 try:
                     import json
-                    stamps[parts[0]] = json.loads(legacy_raw)
+                    stamps[name] = json.loads(legacy_raw)
                 except (json.JSONDecodeError, ValueError):
                     pass
 
@@ -8754,10 +8761,12 @@ class App:
 
         # A tmux-local stamp is the primary source: it has the same lifetime as
         # the live agent session and works on platforms without procfs.
+        legacy_stamps = (
+            (name, raw) for name, raw in stamps.items()
+            if name not in marker_governed
+        )
         for name, raw in sorted(
-                stamps.items(), key=lambda item: (live[item[0]][1], item[0])):
-            if name in marker_governed:
-                continue
+                legacy_stamps, key=lambda item: (live[item[0]][1], item[0])):
             enriched = raw
             # An unresolved stamp identifies the process, while the runtime
             # state carries its potentially-large pre-launch exclusion set.

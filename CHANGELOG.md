@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.4.dev3] - 2026-12-12
+
+### Fixed
+
+- Restore live Cursor panes on reconnect when tmux cannot read their working
+  directory.
+
 ## [0.5.4.dev2] - 2026-12-12
 
 ### Fixed
@@ -4150,6 +4157,7 @@ made after 0.2.21.
 - Initial PyPI release under the Railmux name.
 
 [Unreleased]: https://github.com/Rightglow/Railmux/compare/v0.5.3...HEAD
+[0.5.4.dev3]: https://github.com/Rightglow/Railmux/compare/v0.5.4.dev2...v0.5.4.dev3
 [0.5.4.dev2]: https://github.com/Rightglow/Railmux/compare/v0.5.4.dev1...v0.5.4.dev2
 [0.5.4.dev1]: https://github.com/Rightglow/Railmux/compare/v0.5.3...v0.5.4.dev1
 [0.5.3]: https://github.com/Rightglow/Railmux/compare/v0.5.2...v0.5.3

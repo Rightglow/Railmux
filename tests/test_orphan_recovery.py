@@ -6,6 +6,8 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
+
 from railmux import orphan_marker, restart_state, session_lease, tmux_ctl
 from railmux.models import Project, SessionMeta
 from railmux.ui.app import App, _Running
@@ -197,7 +199,8 @@ def test_discovery_readopts_unresolved_without_provider_directory(monkeypatch):
     assert running.placeholder_path == marker.cwd
 
 
-def test_discovery_does_not_steal_from_live_other_owner(monkeypatch):
+@pytest.mark.parametrize("pane_cwd", ["/work/project", ""])
+def test_discovery_does_not_steal_from_live_other_owner(monkeypatch, pane_cwd):
     marker = _marker(owner=_owner("%2"))
     app = _app()
     app._codex_index.all_cwds.return_value = {marker.cwd: 1}
@@ -209,7 +212,7 @@ def test_discovery_does_not_steal_from_live_other_owner(monkeypatch):
         "created_at": marker.created_at,
         "pre_launch_complete": False,
     })
-    row = (f"{marker.tmux_name}\t/work/project\t1000\t$9\t%9\t"
+    row = (f"{marker.tmux_name}\t{pane_cwd}\t1000\t$9\t%9\t"
            f"{orphan_marker.encode(marker)}\t{legacy}")
     monkeypatch.setattr("subprocess.check_output", lambda *a, **k: row)
     monkeypatch.setattr("railmux.ui.app.list_projects", lambda path: [])
@@ -265,6 +268,71 @@ def test_dead_owner_takeover_claims_marker_before_adoption(monkeypatch):
     assert claims == [(marker, app._restart_identity)]
     assert running.orphan is not None
     assert running.orphan.owner == app._restart_identity
+
+
+@pytest.mark.parametrize("pane_cwd", ["/work/project", ""])
+def test_restore_resolved_cursor_after_outer_pane_exits(
+    monkeypatch, tmp_path, pane_cwd,
+):
+    session_id = "537b47cc-aeee-4511-8de8-2f82f7503471"
+    marker = replace(
+        _marker(phase="resolved", owner=_owner("%2"), session_id=session_id),
+        mode_key="cursor",
+        tmux_name="cu-new---token-1",
+    )
+    pane = _pane(marker.tmux_name)
+    option = orphan_marker.OPTION_NAME
+    options = {(marker.tmux_session_id, option): orphan_marker.encode(marker)}
+    binding = json.dumps({
+        "key": session_id,
+        "tmux_name": marker.tmux_name,
+        "session_type": "cursor",
+        "cwd": str(marker.cwd),
+    })
+    row = (f"{marker.tmux_name}\t{pane_cwd}\t1000\t$9\t%9\t"
+           f"{options[marker.tmux_session_id, option]}\t{binding}")
+    app = _app()
+    app._attach_in_right_pane = MagicMock(return_value=True)
+    monkeypatch.setattr("subprocess.check_output", lambda *a, **k: row)
+    monkeypatch.setattr("railmux.ui.app.list_projects", lambda _path: [])
+    monkeypatch.setattr(restart_state, "runtime_base", lambda: tmp_path)
+    monkeypatch.setattr(tmux_ctl, "pane_identity", lambda _pane: pane)
+    monkeypatch.setattr(tmux_ctl, "session_exists", lambda _name: True)
+    monkeypatch.setattr(
+        tmux_ctl, "server_snapshot",
+        lambda: tmux_ctl.ServerSnapshot(
+            sessions=frozenset({marker.tmux_name}), panes=frozenset({"%9"})),
+    )
+    monkeypatch.setattr(
+        tmux_ctl, "session_topology",
+        lambda _name: tmux_ctl.SessionTopology(
+            marker.tmux_name, marker.tmux_session_id, 0, ("@9",), (pane,)),
+    )
+    monkeypatch.setattr(
+        tmux_ctl, "show_session_user_option",
+        lambda name, key: options.get((name, key)),
+    )
+
+    def store_option(name, key, value):
+        options[name, key] = value
+        return True
+
+    monkeypatch.setattr(tmux_ctl, "set_session_user_option", store_option)
+    state = {
+        "right_tmux": marker.tmux_name,
+        "right_session": session_id,
+        "right_mode": "cursor",
+    }
+
+    assert app._discover_orphans(state)
+    assert app._restore_agent_target(state, app._agent_workspace().primary)
+    app._attach_in_right_pane.assert_called_once_with(
+        marker.tmux_name, steal_focus=False)
+    running = app._running[session_id]
+    assert running.project.real_path == marker.cwd
+    assert running.orphan == marker.with_owner(app._restart_identity)
+    assert orphan_marker.decode(
+        options[marker.tmux_session_id, option]) == running.orphan
 
 
 def test_resolved_claude_marker_migrates_legacy_mutable_server_digest(
