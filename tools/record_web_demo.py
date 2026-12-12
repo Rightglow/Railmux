@@ -917,7 +917,7 @@ def _record(output: Path, profile: RecordingProfile) -> None:
         def select_codex_mode(at: float) -> None:
             if "open-mode" not in sent or "switch-codex" in sent:
                 return
-            if _output_contains(raw_output, sanitizer_tail, "● Claude Code".encode()):
+            if _output_contains(raw_output, sanitizer_tail, "● Claude".encode()):
                 send_once(
                     "switch-codex", at, b"\x1b[B\r",
                     "key|↓ Enter|Select Codex",

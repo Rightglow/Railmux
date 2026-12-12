@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-12-12
+
+### Added
+
+- Set defaults for new Codex and Devin chats in
+  **Options → Default models (new chats)**.
+
+### Fixed
+
+- Switch sessions over SSH and on native Windows without briefly flashing the
+  live bottom. Restore the saved scroll position even if the session received
+  new output in the background.
+- Match Codex 0.167+ more closely in Local history, including prompt styling
+  and Markdown tables, lists, and checkboxes. Remove duplicate prompts and
+  repeated list or table rows where Local history meets the live view.
+- Keep Codex sessions yellow during confirmed background terminal polls for
+  their requested wait, up to five minutes. A stalled poll can still turn red.
+- Improve native Windows wheel scrolling and restore status-bar click targets
+  after upgrades and during streaming. Forward notification bells to Windows
+  Terminal.
+- Resume Devin sessions when an unrelated pane is still initializing. Hide
+  unavailable modes in the command palette and restore the color gradient in
+  Codex `/usage` analytics over SSH.
+
+This release uses SSH display protocol v19, compatible with Railmux 0.5.1 and 0.5.2.
+
 ## [0.5.3.dev12] - 2026-12-11
 
 ### Fixed
@@ -4105,7 +4131,8 @@ made after 0.2.21.
 
 - Initial PyPI release under the Railmux name.
 
-[Unreleased]: https://github.com/Rightglow/Railmux/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/Rightglow/Railmux/compare/v0.5.3...HEAD
+[0.5.3]: https://github.com/Rightglow/Railmux/compare/v0.5.2...v0.5.3
 [0.5.0]: https://github.com/Rightglow/Railmux/compare/v0.4.2...v0.5.0
 [0.5.0rc4]: https://github.com/Rightglow/Railmux/compare/v0.5.0rc3...v0.5.0rc4
 [0.5.0rc3]: https://github.com/Rightglow/Railmux/compare/v0.5.0rc2...v0.5.0rc3
