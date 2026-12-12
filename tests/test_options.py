@@ -186,19 +186,19 @@ def test_history_options_show_on_small_first_screen_and_save_independently(
     _click_option(modal, size, "Devin history ·")
     assert "Applies in railmux ssh." in _option_text(modal, size)
     _click_option(modal, size, "Native —")
-    assert app._settings.terminal_history_policies() == ("native", "native")
+    assert app._settings.terminal_history_policies() == ("native", "native", "local")
 
     _click_option(modal, size, "Back to Options")
     assert "Devin history · Native" in _option_text(modal, size)
     _click_option(modal, size, "Codex history ·")
     _click_option(modal, size, "styled scrollback")
-    assert app._settings.terminal_history_policies() == ("local", "native")
+    assert app._settings.terminal_history_policies() == ("local", "native", "local")
 
     _click_option(modal, size, "Back to Options")
     _click_option(modal, size, "Claude history ·")
     _click_option(modal, size, "use Railmux scrollback")
     assert app._settings.claude_history_policy == "local"
-    assert app._settings.terminal_history_policies() == ("local", "native")
+    assert app._settings.terminal_history_policies() == ("local", "native", "local")
 
 
 def test_agent_mode_option_opens_shared_picker_and_switches_with_keyboard(

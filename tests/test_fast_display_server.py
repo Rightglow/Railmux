@@ -2553,13 +2553,13 @@ def test_terminal_history_policies_reread_changed_settings(monkeypatch, tmp_path
     monkeypatch.setattr(settings, "default_config_path", lambda: path)
     monkeypatch.setattr(fast_display_server, "_TERMINAL_HISTORY_SIGNATURE", None)
     monkeypatch.setattr(
-        fast_display_server, "_TERMINAL_HISTORY_POLICIES", ("native", "local"))
+        fast_display_server, "_TERMINAL_HISTORY_POLICIES", ("native", "local", "local"))
 
-    assert fast_display_server._terminal_history_policies() == ("native", "local")
-    path.write_text('[interaction]\ncodex_history = "local"\ndevin_history = "native"\n')
-    assert fast_display_server._terminal_history_policies() == ("local", "native")
+    assert fast_display_server._terminal_history_policies() == ("native", "local", "local")
+    path.write_text('[interaction]\ncodex_history = "local"\ndevin_history = "native"\ncursor_history = "native"\n')
+    assert fast_display_server._terminal_history_policies() == ("local", "native", "native")
     path.unlink()
-    assert fast_display_server._terminal_history_policies() == ("native", "local")
+    assert fast_display_server._terminal_history_policies() == ("native", "local", "local")
 
 
 def test_transcript_rows_render_live_codex_items_as_codex_tui(tmp_path):
@@ -2692,7 +2692,7 @@ def test_managed_codex_and_devin_keep_styled_deep_history_and_native_input(
     monkeypatch.setattr(subprocess, "check_output", tmux_output)
     monkeypatch.setattr(server, "_transcript_rows", MagicMock(side_effect=AssertionError(
         "a locator must not displace real styled pane rows")))
-    monkeypatch.setattr(server, "_terminal_history_policies", lambda: ("local", "local"))
+    monkeypatch.setattr(server, "_terminal_history_policies", lambda: ("local", "local", "local"))
     pyte = server._extended_pyte(__import__("pyte"))
     view = LocalHistoryView()
 
@@ -2731,7 +2731,7 @@ def test_managed_codex_and_devin_keep_styled_deep_history_and_native_input(
             assert view.cancel_for_input(column - 1, 2)
 
     captures.clear()
-    monkeypatch.setattr(server, "_terminal_history_policies", lambda: ("local", "native"))
+    monkeypatch.setattr(server, "_terminal_history_policies", lambda: ("local", "native", "local"))
     assert prefetch().restore_live
     assert captures == ["%8"]
     native = SgrMouseEvent(b"\x1b[<64;75;3M", 64, 75, 3, True)

@@ -133,7 +133,7 @@ _FOCUS_REMAP = {None: "focus", "live": "focus", "dim": "focus",
                 "legacy": "legacy_focus"}
 
 
-_PROVIDER_SHORT_LABELS = {"claude": "Claude", "codex": "Codex", "devin": "Devin"}
+_PROVIDER_SHORT_LABELS = {"claude": "Claude", "codex": "Codex", "devin": "Devin", "cursor": "Cursor"}
 
 
 class _SessionRow(ClickableRow):

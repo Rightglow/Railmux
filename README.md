@@ -8,7 +8,7 @@
 A persistent terminal workspace to navigate, resume, and run
 [Claude Code](https://claude.com/claude-code) and
 [Codex](https://github.com/openai/codex) sessions across all your projects.
-Devin CLI is available as a [provider preview](#devin-preview).
+Devin CLI and Cursor Agent are available as provider previews. See [Devin](#devin-preview) and [Cursor Agent](#cursor-agent-preview).
 Railmux gives tmux a project-aware sidebar and one or two live agent panes.
 Every agent runs independently, so browsing, switching, detaching, and
 responsive layout changes do not interrupt in-progress work.
@@ -269,8 +269,8 @@ profile. The first Codex auto-run prompt uses the corresponding choices:
 **Always**, **This Railmux run**, **No**, or **Never**.
 
 Press `o`, or select **More → Options**. The first screen shows the **Agent
-mode** picker and the current **Claude history**, **Codex history**, and
-**Devin history** policies. Open any history row and choose **Local** or
+mode** picker and the current **Claude history**, **Codex history**,
+**Devin history**, and **Cursor history** options. Open any history row and choose **Local** or
 **Native**. Claude also offers **Ask on scroll**. Select **Back to Options**
 to return to the first screen.
 
@@ -312,6 +312,23 @@ live busy/blocked/done/idle status dots, `Space` saved-history Preview, optional
 new-chat bypass mode (`[devin] auto_run`), and `d` / right-click **Delete**
 support via `devin rm`. Ask Railmux is unavailable in this mode. The preview
 runs on POSIX and WSL. Native Windows Devin is unavailable.
+
+### Cursor Agent preview
+
+Install and sign in to [Cursor Agent](https://cursor.com/docs/cli) on the Linux
+machine running the agent, then select **More → Mode → Cursor**. Railmux detects
+`cursor-agent` and the standard `agent` alias. Set `[cursor] binary` to an
+explicit executable path for a custom installation.
+
+Use `n` for a new chat, `Enter` to resume a saved CLI chat, and `Space` for
+read-only Preview when that chat has a transcript. Running panes stay alive
+across Railmux detach and reconnect. Use Cursor's CLI for model selection and
+tool permissions. Use `k` to stop a live pane and retain its saved chat.
+
+In `railmux ssh`, **Options → Cursor history → Local** lets you scroll each
+pane with the wheel or Page Up and Down. **Native** forwards scrolling to the
+remote terminal. Cursor IDE and cloud chats, saved-chat deletion, and Ask
+Railmux are outside the Linux preview.
 
 ### Dual-agent layouts
 
@@ -535,6 +552,10 @@ binary = "devin"
 # Start newly created Devin chats in bypass mode: "never" (default), "ask", or "always"
 auto_run = "never"
 
+[cursor]
+# Cursor Agent CLI executable (default: auto-detect the standard installation)
+binary = "agent"
+
 [environment]
 # "inherit", or an installed UTF-8 locale such as C.UTF-8 / en_US.UTF-8
 locale = "inherit"
@@ -576,6 +597,8 @@ claude_history = "ask"
 codex_history = "native"
 # Devin history in railmux ssh: "local" (default) or "native"
 devin_history = "local"
+# Cursor history in railmux ssh: "local" (default) or "native"
+cursor_history = "local"
 ```
 
 Most users should leave `agent_transport` unchanged. Railmux automatically

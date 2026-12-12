@@ -64,6 +64,11 @@ SETTING_CONTRACTS = {
         ("next_managed_history_client", "next_history_refresh"),
         choices=LIVE_HISTORY_POLICIES,
     ),
+    "interaction.cursor_history": SettingContract(
+        "interaction.cursor_history",
+        ("next_managed_history_client", "next_history_refresh"),
+        choices=LIVE_HISTORY_POLICIES,
+    ),
     "interaction.path_open": SettingContract(
         "interaction.path_open",
         ("next_path_click",),

@@ -894,6 +894,29 @@ conversations optionally support bypass mode via `[devin] auto_run`. Managed
 transports use styled tmux capture with leaked prompt-box cleanup for Devin
 live history.
 
+### Cursor Agent session authority and history
+
+The Linux Cursor adapter inventories CLI stores at
+`~/.cursor/chats/<workspace key>/<chat UUID>/store.db` on a bounded background
+worker. It accepts a workspace only when the provider's workspace metadata
+matches the directory key. It associates top-level JSONL transcripts by a
+unique CLI chat UUID. Editor-only and subagent transcripts confer no resume
+authority. Both stores are read-only from Railmux.
+
+A new pane binds a Cursor chat only when the exact pane process or a descendant
+holds its validated chat database open. Workspace and timestamp are
+insufficient. An explicit `--resume <chat UUID>` uses the provider lease and an
+exact tmux marker. A resolved marker can restore a live pane before the index
+publishes. Delete and Ask Railmux are unavailable in this mode.
+
+Cursor Preview formats user and assistant text from the provider's saved
+transcript. In SSH Local mode, managed scrolling retains styled raw tmux
+history. A matching live Cursor pane with zero tmux scrollback and an active
+alternate screen can fall back to the validated transcript and merge the live
+rows using the shared history seam. A different current database writer
+disables that fallback. Cursor Native mode forwards scroll input. Direct live
+scrolling stays native.
+
 ## Sidebar rows are disposable views
 
 The periodic refresh publishes value snapshots to Projects, Sessions, and

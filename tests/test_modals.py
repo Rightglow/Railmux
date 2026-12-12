@@ -399,7 +399,7 @@ def test_options_keyboard_keeps_layout_choices_reachable_from_the_first_screen()
         on_close=lambda: None,
     )
 
-    for _ in range(6):
+    for _ in range(7):
         modal.keypress((60, 24), "down")
     modal.keypress((60, 24), "enter")
 

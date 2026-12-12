@@ -17,6 +17,8 @@ from railmux.ui.modals import _action_legend, _modal_box
 
 def _provider_attr(provider: str) -> str:
     lower = provider.lower()
+    if "cursor" in lower:
+        return "search_provider_cursor"
     if "devin" in lower:
         return "search_provider_devin"
     if "codex" in lower:

@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator, Mapping, MutableMapping, Sequence
 
+from railmux import cursor_index
+
 
 DEFAULT_SOCKET_LABEL = "railmux"
 SOCKET_LABEL_ENV = "RAILMUX_TMUX_LABEL"
@@ -353,15 +355,9 @@ def encode_transcript_source(
 ) -> str | None:
     """Encode an exact transcript hint for a displayed managed agent pane."""
     raw_path = str(path)
-    valid_name = (
-        path.name == f"{session_id}.jsonl"
-        if provider == "claude"
-        else _codex_rollout_name_matches(path.name, session_id)
-        if provider == "codex"
-        else False
-    )
+    valid_name = _transcript_name_matches(provider, session_id, path)
     if (
-        provider not in {"claude", "codex"}
+        provider not in {"claude", "codex", "cursor"}
         or not _SESSION_ID_RE.fullmatch(session_id)
         or not path.is_absolute()
         or not valid_name
@@ -401,7 +397,7 @@ def decode_transcript_source(raw: str) -> TranscriptSource | None:
     raw_path = payload.get("path")
     if (
         payload.get("schema_version") != _TRANSCRIPT_SOURCE_SCHEMA
-        or provider not in {"claude", "codex"}
+        or provider not in {"claude", "codex", "cursor"}
         or not isinstance(session_id, str)
         or not _SESSION_ID_RE.fullmatch(session_id)
         or not isinstance(raw_path, str)
@@ -410,14 +406,19 @@ def decode_transcript_source(raw: str) -> TranscriptSource | None:
     ):
         return None
     path = Path(raw_path)
-    valid_name = (
-        path.name == f"{session_id}.jsonl"
-        if provider == "claude"
-        else _codex_rollout_name_matches(path.name, session_id)
-    )
+    valid_name = _transcript_name_matches(provider, session_id, path)
     if not path.is_absolute() or not valid_name:
         return None
     return TranscriptSource(provider, session_id, path)
+
+
+def _transcript_name_matches(provider: str, session_id: str, path: Path) -> bool:
+    if provider == "codex":
+        return _codex_rollout_name_matches(path.name, session_id)
+    if provider == "cursor":
+        return path.is_absolute() and cursor_index.transcript_path_matches(
+            path, session_id, cursor_index.home())
+    return provider == "claude" and path.name == f"{session_id}.jsonl"
 
 
 def _open_owned_regular_file(path: Path) -> int | None:

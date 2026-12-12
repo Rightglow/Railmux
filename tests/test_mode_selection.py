@@ -259,7 +259,8 @@ def test_picker_and_restore_use_configured_cli_availability(monkeypatch):
         hidden_modes=("devin",))
     assert app._mode_key_from_state({"mode": "devin"}) == "codex"
     menu = app._mode_menu_entries()
-    assert menu[-1] == ("● Devin · Hidden", None)
+    assert ("● Devin · Hidden", None) in menu
+    assert ("  Cursor · Unavailable", None) in menu
     assert [label.strip() for label, choose in menu if choose] == ["Codex"]
 
 
@@ -278,11 +279,12 @@ def test_mode_menu_can_reopen_a_hidden_provider_with_running_sessions(monkeypatc
     app._show_overlay = MagicMock()
     app._open_mode_menu()
     menu = app._show_overlay.call_args.args[0]
-    rendered = b"\n".join(menu.render((40, 5)).text)
+    size = (40, app._show_overlay.call_args.kwargs["height"])
+    rendered = b"\n".join(menu.render(size).text)
     assert b"Claude" in rendered and b"Unavailable" in rendered
     assert b"Devin" in rendered and b"Running" in rendered and b"Hidden" in rendered
-    menu.keypress((40, 5), "down")
-    menu.keypress((40, 5), "enter")
+    menu.keypress(size, "down")
+    menu.keypress(size, "enter")
     assert app._current_mode_key() == "devin"
     assert app._view_state_data()["mode"] == "codex"
     assert app._running_pane.set_running.call_args.args[0][0].tmux_name == "dv-live"

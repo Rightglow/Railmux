@@ -33,6 +33,7 @@ class Config:
     claude_binary: str = "claude"
     codex_binary: str = "codex"
     devin_binary: str = "devin"
+    cursor_binary: str = "agent"
     locale: str = "inherit"
     codex_home: str = "~/.codex"
     poll_interval_ms: int = 1000
@@ -43,6 +44,7 @@ class Config:
     codex_history: str = "native"
     interaction_path_open: str = "ask"
     devin_history: str = "local"
+    cursor_history: str = "local"
     notification_sound: str = "off"
     pane_headers: str = "auto"
     codex_default_model: str = ""
@@ -159,6 +161,7 @@ def load_config(config_path: Path | None = None) -> Config:
     claude = _table(data, "claude")
     codex = _table(data, "codex")
     devin = _table(data, "devin")
+    cursor = _table(data, "cursor")
     environment = _table(data, "environment")
     live = _table(data, "live")
     projects = _table(data, "projects")
@@ -170,7 +173,7 @@ def load_config(config_path: Path | None = None) -> Config:
     if not isinstance(hidden_modes, list) or any(
         key not in mode_keys for key in hidden_modes
     ):
-        raise ConfigError('providers.hidden must be a list of Claude, Codex, or Devin mode keys')
+        raise ConfigError("providers.hidden must be a list of registered provider keys")
 
     poll_value = live.get("poll_interval_ms", 1000)
     if isinstance(poll_value, bool):
@@ -239,6 +242,9 @@ def load_config(config_path: Path | None = None) -> Config:
     devin_history = _enum_choice(
         "devin_history", "interaction.devin_history", "local", '"local" or "native"',
     )
+    cursor_history = _enum_choice(
+        "cursor_history", "interaction.cursor_history", "local", '"local" or "native"',
+    )
     # The transport-neutral key wins. The released SSH-only spelling remains
     # a read alias so an upgrade never silently forgets the user's choice.
     path_open = _enum_choice(
@@ -261,6 +267,7 @@ def load_config(config_path: Path | None = None) -> Config:
             claude, "binary", "claude", "claude.binary"),
         codex_binary=_command(codex, "binary", "codex", "codex.binary"),
         devin_binary=_command(devin, "binary", "devin", "devin.binary"),
+        cursor_binary=_command(cursor, "binary", "agent", "cursor.binary"),
         locale=_locale(environment),
         codex_home=_string(codex, "home", "~/.codex", "codex.home"),
         poll_interval_ms=poll_interval_ms,
@@ -271,6 +278,7 @@ def load_config(config_path: Path | None = None) -> Config:
         codex_history=codex_history,
         interaction_path_open=path_open,
         devin_history=devin_history,
+        cursor_history=cursor_history,
         notification_sound=notification_sound,
         pane_headers=pane_headers,
         codex_default_model=_optional_model(codex, "codex.default_model"),

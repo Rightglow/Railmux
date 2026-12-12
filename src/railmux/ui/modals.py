@@ -905,6 +905,7 @@ class OptionsModal(urwid.WidgetWrap):
         "claude_history": "Claude history",
         "codex_history": "Codex history",
         "devin_history": "Devin history",
+        "cursor_history": "Cursor history",
     }
     _MODEL_TITLES = {
         "codex_model": "Codex default model",
@@ -931,6 +932,10 @@ class OptionsModal(urwid.WidgetWrap):
         },
         "devin_history": {
             "local": "styled tmux scrollback",
+            "native": "use native terminal scrolling",
+        },
+        "cursor_history": {
+            "local": "use Railmux scrollback over SSH",
             "native": "use native terminal scrolling",
         },
     }
@@ -966,6 +971,7 @@ class OptionsModal(urwid.WidgetWrap):
         path_open_policy: str,
         codex_history_policy: str = "native",
         devin_history_policy: str = "local",
+        cursor_history_policy: str = "local",
         devin_bypass_policy: str = "never",
         notification_sound_policy: str = "off",
         pane_headers_policy: str = "auto",
@@ -981,6 +987,7 @@ class OptionsModal(urwid.WidgetWrap):
         on_close: Callable[[], None],
         on_codex_history_policy: Callable[[str], bool] | None = None,
         on_devin_history_policy: Callable[[str], bool] | None = None,
+        on_cursor_history_policy: Callable[[str], bool] | None = None,
         on_devin_bypass_policy: Callable[[str], bool] | None = None,
         on_notification_sound_policy: Callable[[str], bool] | None = None,
         on_pane_headers_policy: Callable[[str], bool] | None = None,
@@ -997,6 +1004,7 @@ class OptionsModal(urwid.WidgetWrap):
             "claude_history": claude_history_policy,
             "codex_history": codex_history_policy,
             "devin_history": devin_history_policy,
+            "cursor_history": cursor_history_policy,
             "path_open": path_open_policy,
             "notification_sound": notification_sound_policy,
             "pane_headers": pane_headers_policy,
@@ -1009,6 +1017,7 @@ class OptionsModal(urwid.WidgetWrap):
             "claude_history": on_claude_history_policy,
             "codex_history": on_codex_history_policy or (lambda _policy: False),
             "devin_history": on_devin_history_policy or (lambda _policy: False),
+            "cursor_history": on_cursor_history_policy or (lambda _policy: False),
             "path_open": on_path_open_policy,
             "notification_sound": on_notification_sound_policy or (lambda _policy: False),
             "pane_headers": on_pane_headers_policy or (lambda _policy: False),
@@ -1303,7 +1312,7 @@ class OptionsModal(urwid.WidgetWrap):
     def _open_history_page(self, group: str) -> None:
         scope = (
             "Applies in railmux ssh."
-            if group == "devin_history"
+            if group in ("devin_history", "cursor_history")
             else "Applies in railmux ssh and managed Windows displays."
         )
         self._open_page(

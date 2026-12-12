@@ -25,6 +25,7 @@ import urwid
 from urwid.display.raw import Screen
 
 from railmux import (
+    cursor_index,
     devin_index,
     legacy_sessions,
     orphan_marker,
@@ -64,6 +65,7 @@ from railmux.launcher import (
 )
 from railmux.modes import (
     CODEX_MODE,
+    CURSOR_MODE,
     DEFAULT_MODE_REGISTRY,
     DEVIN_MODE,
     AgentMode,
@@ -240,6 +242,7 @@ PALETTE = [
     ("scope_chip_all", "white,bold", "dark gray", "bold",
      "#ffffff,bold", "#37423e"),
     # Search modal semantic accents and matched-keyword highlights.
+    ("search_provider_cursor", "light magenta", "", "", "#af87ff", "default"),
     ("search_provider_devin", "light cyan", "", "", "#5fd7af", "default"),
     ("search_provider_codex", "light blue", "", "", "#7aa2f7", "default"),
     ("search_provider_claude", "yellow", "", "", "#e0a36b", "default"),
@@ -1010,6 +1013,7 @@ class App:
         if not running_in_windows_wrapper():
             self._devin_index = devin_index.DevinIndex(
                 self._configured_mode_binary(DEVIN_MODE))
+        self._cursor_index = cursor_index.CursorIndex(cursor_index.home())
         self._auto_launched = auto_launched
         # Status-bar state machine. An explicit message (info/warn/error) holds
         # the bar for a level-dependent TTL, then it falls back to cycling idle
@@ -1520,7 +1524,7 @@ class App:
             marker,
         )
         provider = self._modes().for_tmux_name(tmux_name) if tmux_name else None
-        provider_key = provider.key if provider in (CODEX_MODE, DEVIN_MODE) else None
+        provider_key = provider.key if provider in (CODEX_MODE, DEVIN_MODE, CURSOR_MODE) else None
         if provider_key is not None or slot.transport_kind is DisplayTransportKind.NESTED:
             tmux_ctl.set_pane_user_option(
                 pane_id, tmux_server.HISTORY_PROVIDER_OPTION, provider_key)
@@ -1562,6 +1566,10 @@ class App:
                     representative.session_id,
                     representative.jsonl_path,
                 )
+        elif running is not None and running.session_type == "cursor" and logical_id is not None:
+            meta = self._find_session_meta(logical_id, running.project, "cursor")
+            if meta is not None and meta.jsonl_path != Path():
+                marker = tmux_server.encode_transcript_source("cursor", logical_id, meta.jsonl_path)
         return marker
 
     def _sync_attached_slot_projection(
@@ -1605,7 +1613,7 @@ class App:
             )
         commands: list[tuple[str, ...]] = [transcript_command]
         provider = self._modes().for_tmux_name(tmux_name)
-        if provider in (CODEX_MODE, DEVIN_MODE):
+        if provider in (CODEX_MODE, DEVIN_MODE, CURSOR_MODE):
             commands.append((
                 "set-option", "-p", "-t", pane_id,
                 tmux_server.HISTORY_PROVIDER_OPTION, provider.key,
@@ -5590,6 +5598,10 @@ class App:
                 if self._path_key(record.meta.project.real_path) == target_path
             ] if index is not None else []
             return frozenset(s.session_id for s in raw), False
+        elif session_type == "cursor":
+            index = getattr(self, "_cursor_index", None)
+            raw = index.sessions(cwd) if index is not None else []
+            complete = False  # Cursor promotion requires a database held by the pane process.
         elif project is not None and project.claude_dir != Path():
             raw = self._session_cache.list_sessions(project)
             complete = True
@@ -5630,11 +5642,11 @@ class App:
             )
             return False
         launch_mode = self._modes().resolve(session_type)
-        # Devin resumes also get a marker so a release/restart can recover the
+        # Devin and Cursor resumes get markers so a restart can recover the
         # exact pane without asking the index for metadata or relying on procfs.
-        devin_resume = session_type == "devin" and placeholder_path is None
-        marker_key = self._new_placeholder_key() if devin_resume else key
-        marker_path = cwd if devin_resume else placeholder_path
+        marked_resume = session_type in ("devin", "cursor") and placeholder_path is None
+        marker_key = self._new_placeholder_key() if marked_resume else key
+        marker_path = cwd if marked_resume else placeholder_path
         tmux_name = (existing.tmux_name if existing else
                      self._session_name(marker_key, mode=launch_mode))
         # Never adopt an untracked pre-existing tmux session merely because its
@@ -5697,7 +5709,7 @@ class App:
                         ok, err = tmux_ctl.start_detached_holder(holder, shell_cmd)
                         if ok:
                             started = (
-                                launch_marker.resolved(key) if devin_resume else
+                                launch_marker.resolved(key) if marked_resume else
                                 launch_marker.with_phase("unresolved")
                             )
                             # If this transition fails, the durable launching
@@ -5914,6 +5926,15 @@ class App:
                 self._set_status(str(exc), "error")
                 return False
             self._set_status(f"Resuming {mode.label} session…")
+        elif mode == CURSOR_MODE:
+            if self._warn_missing_mode_binary(mode):
+                return False
+            try:
+                cmd, env = provider_adapter.adapter_for(mode.key).build_resume(
+                    self, binary, session_meta, cwd)
+            except ValueError as exc:
+                self._set_status(str(exc), "error")
+                return False
         elif mode == CODEX_MODE:
             cmd = build_codex_resume_command(
                 codex_binary=binary,
@@ -5951,7 +5972,7 @@ class App:
             launched = self._launch(
                 session_meta.session_id, cmd, cwd, label,
                 session_meta.project, steal_focus=steal_focus, slot=slot,
-                env=env, login_shell=session_meta.session_type == "codex",
+                env=env, login_shell=mode.login_shell,
                 session_type=session_meta.session_type,
                 lease_claim=lease_claim,
             )
@@ -5983,7 +6004,7 @@ class App:
         proj = self._selected_project
         placeholder = self._new_placeholder_key()
         mode = self._active_mode()
-        if mode.project_source == ProjectSource.DEVIN and self._warn_missing_mode_binary(mode):
+        if mode in (DEVIN_MODE, CURSOR_MODE) and self._warn_missing_mode_binary(mode):
             return
         cmd, env = self._new_agent_command(mode, proj.real_path)
         slot_kwargs = (
@@ -6006,7 +6027,7 @@ class App:
     def _on_new_project_submit(self, path: Path) -> None:
         self._close_modal()
         mode = self._active_mode()
-        if mode.project_source == ProjectSource.DEVIN and self._warn_missing_mode_binary(mode):
+        if mode in (DEVIN_MODE, CURSOR_MODE) and self._warn_missing_mode_binary(mode):
             return
         path = path.expanduser()
         try:
@@ -6019,8 +6040,10 @@ class App:
         project = None
         if mode.project_source == ProjectSource.CODEX:
             project = self._synthesise_codex_project(path)
-        elif mode.project_source == ProjectSource.DEVIN:
+        elif mode == DEVIN_MODE:
             project = devin_index.project_for(path)
+        elif mode == CURSOR_MODE:
+            project = cursor_index.project_for(path)
         cmd, env = self._new_agent_command(mode, path)
         target_slot = self._agent_workspace().target
         slot_kwargs = (
@@ -6125,7 +6148,7 @@ class App:
         modal = HelpModal(
             on_close=self._close_help_modal,
             provider_label=self._active_mode().label,
-            on_ask=(None if self._active_mode().project_source == ProjectSource.DEVIN
+            on_ask=(None if self._active_mode() in (DEVIN_MODE, CURSOR_MODE)
                     else self._ask_railmux),
         )
         self._open_full_sidebar_modal(modal, self._close_help_modal)
@@ -6207,8 +6230,8 @@ class App:
     def _ask_railmux(self) -> None:
         """Open or reuse a safe, untracked help agent in the Target pane."""
         mode = self._active_mode()
-        if mode.project_source == ProjectSource.DEVIN:
-            self._set_status("Ask Railmux is unavailable in Devin mode.", "tip")
+        if mode in (DEVIN_MODE, CURSOR_MODE):
+            self._set_status(f"Ask Railmux is unavailable in {mode.label} mode.", "tip")
             return
         tmux_name = self._help_session_name(mode)
         expected_identity = self._help_session_identity(mode)
@@ -6499,6 +6522,14 @@ class App:
                 f"Devin history: {policy}; applies on the next managed history refresh.")
             return True
 
+        def set_cursor_history(policy: str) -> bool:
+            if not self._settings.set_cursor_history_policy(policy):
+                self._set_status("Could not save Cursor history option.", "error")
+                return False
+            self._set_status(
+                f"Cursor history: {policy}; applies on the next SSH history refresh.")
+            return True
+
         def set_path_open(policy: str) -> bool:
             if not self._settings.set_path_open_policy(policy):
                 self._set_status(
@@ -6565,6 +6596,7 @@ class App:
             path_open_policy=self._settings.path_open_policy,
             codex_history_policy=self._settings.codex_history_policy,
             devin_history_policy=self._settings.devin_history_policy,
+            cursor_history_policy=self._settings.cursor_history_policy,
             devin_bypass_policy=self._settings.devin_bypass_policy,
             notification_sound_policy=self._settings.notification_sound_policy,
             pane_headers_policy=self._settings.pane_headers_policy,
@@ -6580,6 +6612,7 @@ class App:
             on_close=self._close_options_modal,
             on_codex_history_policy=set_codex_history,
             on_devin_history_policy=set_devin_history,
+            on_cursor_history_policy=set_cursor_history,
             on_devin_bypass_policy=set_devin_bypass,
             on_notification_sound_policy=set_notification_sound,
             on_pane_headers_policy=set_pane_headers,
@@ -7359,9 +7392,11 @@ class App:
         mode = self._right_mode_from_state(state)
         if not isinstance(session_id, str) or mode is None:
             return False
-        if mode.project_source == ProjectSource.DEVIN:
+        if mode == DEVIN_MODE:
             return False
-        if mode.project_source == ProjectSource.CODEX:
+        if mode == CURSOR_MODE:
+            meta = self._find_session_meta(session_id, session_type="cursor")
+        elif mode.project_source == ProjectSource.CODEX:
             meta = self._codex_index.get(session_id)
         else:
             project = self._right_project_from_state(state)
@@ -7896,6 +7931,7 @@ class App:
         probe_live_writer: bool = True,
         trust_codex_history_state: bool = False,
         trusted_devin_marker: bool = False,
+        trusted_cursor_marker: bool = False,
     ) -> _Running | None:
         """Validate one persisted binding against current tmux and metadata.
 
@@ -7930,6 +7966,10 @@ class App:
             if not trusted_devin_marker:
                 return None
             project = devin_index.project_for(cwd)
+        if session_type == "cursor":
+            if not trusted_cursor_marker:
+                return None
+            project = cursor_index.project_for(cwd)
         if (project is None and session_type == "codex"
                 and allow_missing_codex_metadata):
             project = self._synthesise_codex_project(cwd, 0)
@@ -8091,7 +8131,9 @@ class App:
                     codex_baseline_rollback_count=baseline_rollback_count,
                 )
             meta = self._codex_representative(key) or meta
-        elif session_type == "devin":
+        elif session_type in ("devin", "cursor"):
+            if session_type == "cursor" and not cursor_index.valid_chat_id(key):
+                return None
             meta = self._find_session_meta(key, project, session_type)
             if meta is None:
                 return _Running(
@@ -8312,7 +8354,7 @@ class App:
         found = 0
         for record in records:
             mode = self._modes().for_tmux_name(record.name)
-            if mode is None or mode.project_source == ProjectSource.DEVIN:
+            if mode is None or mode in (DEVIN_MODE, CURSOR_MODE):
                 continue
             project = projects.get(self._path_key(record.cwd))
             if project is None and mode.project_source == ProjectSource.CODEX:
@@ -8592,8 +8634,10 @@ class App:
 
             cwd_key = self._path_key(marker.cwd)
             project = projects.get(cwd_key)
-            if mode.project_source == ProjectSource.DEVIN:
+            if mode == DEVIN_MODE:
                 project = devin_index.project_for(marker.cwd)
+            elif mode == CURSOR_MODE:
+                project = cursor_index.project_for(marker.cwd)
             elif project is None:
                 if mode.project_source == ProjectSource.CODEX:
                     project = self._synthesise_codex_project(marker.cwd, 0)
@@ -8638,7 +8682,8 @@ class App:
                     # defer only that metadata veto until generation 1.
                     probe_live_writer=not allow_missing_codex_metadata,
                     trust_codex_history_state=trusted_stamp,
-                    trusted_devin_marker=mode.project_source == ProjectSource.DEVIN,
+                    trusted_devin_marker=mode == DEVIN_MODE,
+                    trusted_cursor_marker=mode == CURSOR_MODE,
                 )
                 if (
                     running is not None
@@ -8776,7 +8821,7 @@ class App:
             if name in claimed_tmux or name in marker_governed:
                 continue
             mode = self._modes().for_tmux_name(name)
-            if mode is None or mode.project_source == ProjectSource.DEVIN:
+            if mode is None or mode in (DEVIN_MODE, CURSOR_MODE):
                 continue
             truncated = name[len(mode.tmux_prefix):]
             project = projects.get(self._path_key(cwd))
@@ -9286,7 +9331,7 @@ class App:
     def _probe_mode_availability(self) -> frozenset[str]:
         return frozenset(
             mode.key for mode in self._modes().modes
-            if (mode != DEVIN_MODE or not running_in_windows_wrapper())
+            if self._provider_platform_supported(mode)
             and shutil.which(self._configured_mode_binary(mode)) is not None
         )
 
@@ -9411,6 +9456,11 @@ class App:
             loading = bool(devin is not None and devin.snapshot is None
                            and not devin.failed and mode.key in getattr(
                                self, "_mode_availability", {mode.key}))
+        if mode == CURSOR_MODE:
+            cursor = getattr(self, "_cursor_index", None)
+            loading = bool(cursor is not None and cursor.snapshot is None
+                           and not cursor.failed and mode.key in getattr(
+                               self, "_mode_availability", {mode.key}))
         projects_pane = getattr(self, "_projects_pane", None)
         sessions_pane = getattr(self, "_sessions_pane", None)
         if projects_pane is not None:
@@ -9418,15 +9468,22 @@ class App:
         if sessions_pane is not None:
             sessions_pane.set_loading(loading)
 
+    @staticmethod
+    def _provider_platform_supported(mode: AgentMode) -> bool:
+        if mode == CURSOR_MODE:
+            return tmux_ctl.proc_fs_available()
+        return mode != DEVIN_MODE or not running_in_windows_wrapper()
+
     def _configured_mode_binary(self, mode: AgentMode) -> str:
         config = getattr(self, "_config", Config())
-        return normalized_command(getattr(config, mode.binary_config_attr))
+        binary = normalized_command(getattr(config, mode.binary_config_attr))
+        return cursor_index.resolve_command(binary) if mode == CURSOR_MODE else binary
 
     def _warn_missing_mode_binary(self, mode: AgentMode) -> bool:
         """Warn without echoing a configured command or user-specific path."""
         binary = self._configured_mode_binary(mode)
-        if mode.project_source == ProjectSource.DEVIN and running_in_windows_wrapper():
-            self._set_status("Devin mode is unavailable in native Windows Railmux.", "warn")
+        if not self._provider_platform_supported(mode):
+            self._set_status(f"{mode.label} mode is unavailable on this platform.", "warn")
             return True
         if shutil.which(binary) is not None:
             return False
@@ -9516,6 +9573,8 @@ class App:
             index = getattr(self, "_devin_index", None)
             if index is not None:
                 index.refresh()
+        elif mode == CURSOR_MODE:
+            self._cursor_index.refresh()
         self._show_mode_projects(self._visible_projects())
 
     def _enter_codex_mode_on_restore(self) -> None:
@@ -9551,8 +9610,9 @@ class App:
         configured). Codex mode: only projects whose ``real_path`` has at least
         one Codex session.
         """
-        if self._active_mode().project_source == ProjectSource.DEVIN:
-            index = getattr(self, "_devin_index", None)
+        source = self._active_mode().project_source
+        if source in (ProjectSource.DEVIN, ProjectSource.CURSOR):
+            index = getattr(self, f"_{source.value}_index", None)
             return index.projects() if index is not None else []
         now = time.monotonic()
         projects = self._project_snapshot
@@ -9989,6 +10049,13 @@ class App:
             devin.refresh()
             if mode.project_source == ProjectSource.DEVIN and devin.take_warning():
                 self._set_status("Devin session list unavailable. Check CLI version and devin auth status.", "warn")
+        cursor = getattr(self, "_cursor_index", None)
+        if cursor is not None and (
+            mode == CURSOR_MODE
+            or (sessions_all and "cursor" in self._launchable_mode_keys())
+            or any(r.session_type == "cursor" for r in self._running.values())
+        ):
+            cursor.refresh()
         self._set_index_loading(mode)
         needs_liveness = (
             any(slot.pane_id is not None
@@ -10521,6 +10588,8 @@ class App:
                         for record in (index.snapshot or {}).values()
                         if self._path_key(record.meta.project.real_path) == target_key
                     ])
+            if "cursor" in usable:
+                _add(self._cursor_sessions(project.real_path))
             combined.sort(key=lambda meta: (-meta.last_mtime, meta.session_id))
             raw = combined
         elif source == ProjectSource.CODEX:
@@ -10533,6 +10602,8 @@ class App:
                 if record.meta.project.real_path == project.real_path
             ] if index is not None else [])
             raw.sort(key=lambda meta: (-meta.last_mtime, meta.session_id))
+        elif source == ProjectSource.CURSOR:
+            raw = self._cursor_sessions(project.real_path)
         elif project.claude_dir == Path():
             raw = []
         else:
@@ -10823,7 +10894,7 @@ class App:
             if session_type == "codex":
                 meta = self._codex_representative(
                     r.logical_session_id or r.key)
-            elif session_type == "devin":
+            elif session_type in ("devin", "cursor"):
                 meta = self._find_session_meta(
                     r.logical_session_id or r.key, r.project, session_type)
             else:
@@ -11158,7 +11229,8 @@ class App:
             tuple(self._devin_meta(record) for record in (self._devin_index.snapshot or {}).values())
             if "devin" in usable else ()
         )
-        sessions = sorted((*claude, *codex, *devin), key=lambda meta: (
+        cursor = self._cursor_sessions() if "cursor" in usable else ()
+        sessions = sorted((*claude, *codex, *devin, *cursor), key=lambda meta: (
             meta.session_id not in starred, -meta.last_mtime, meta.session_id,
         ))
         for meta in sessions:
@@ -11299,6 +11371,9 @@ class App:
         devin = self._devin_index if "devin" in usable else None
         if devin is not None:
             devin.refresh()
+        cursor = getattr(self, "_cursor_index", None) if "cursor" in usable else None
+        if cursor is not None:
+            cursor.refresh()
         codex = self._codex_index if "codex" in usable else None
         projects = tuple(
             sorted(self._project_snapshot or (), key=lambda project: -project.last_activity_ts)
@@ -11324,6 +11399,7 @@ class App:
             return bool(
                 (result is not None and not result.done())
                 or (devin is not None and devin.snapshot is None and devin.is_pending)
+                or (cursor is not None and cursor.snapshot is None and cursor.is_pending)
                 or (isinstance(codex, BackgroundCodexIndex)
                     and not codex.has_snapshot and codex.is_pending)
             )
@@ -11475,6 +11551,16 @@ class App:
                 if len(sessions) != 1 or self._exact_running_pane(r) != pane:
                     continue
                 project = sessions[0].project
+            elif session_type == "cursor":
+                pane = self._exact_running_pane(r)
+                if pane is None:
+                    continue
+                open_ids = cursor_index.open_chat_ids(
+                    (pane.pane_pid, *tmux_ctl.descendant_pids(pane.pane_pid)), cursor_index.home())
+                sessions = [meta for meta in self._cursor_sessions(project.real_path)
+                            if meta.session_id in open_ids and meta.session_id not in claimed]
+                if len(sessions) != 1 or self._exact_running_pane(r) != pane:
+                    continue
             elif session_type == "codex":
                 # Codex index was already refreshed once this tick (see
                 # _refresh); serve from that snapshot rather than re-walking
@@ -11499,6 +11585,10 @@ class App:
             # staggered race where an UNRELATED codex wrote a rollout to the same
             # cwd first (which the "exactly one new rollout" heuristic mis-binds).
             candidate = sessions[0] if session_type == "devin" else None
+            if session_type == "cursor":
+                if len(candidates) != 1:
+                    continue
+                candidate = candidates[0]
             if (r.orphan is not None
                     and r.orphan.phase == "resolved"
                     and r.orphan.session_id is not None):
@@ -11738,6 +11828,14 @@ class App:
         renamed = self._renames.get(meta.session_id)
         return replace(meta, title=renamed) if renamed else meta
 
+    def _cursor_sessions(self, cwd: Path | None = None) -> list[SessionMeta]:
+        index = getattr(self, "_cursor_index", None)
+        rows = index.sessions(cwd) if index is not None else []
+        return [
+            replace(meta, title=title) if (title := self._renames.get(meta.session_id)) else meta
+            for meta in rows
+        ]
+
     def _find_session_meta(self, session_id: str, project: Project | None = None,
                            session_type: str = "claude") -> SessionMeta | None:
         """Look up session metadata by ID.
@@ -11748,6 +11846,14 @@ class App:
         Claude rows keep the on-disk scan scoped to the project (#16)."""
         if session_type == "codex":
             return self._codex_representative(session_id)
+        if session_type == "cursor":
+            index = getattr(self, "_cursor_index", None)
+            meta = (index.snapshot or {}).get(session_id) if index is not None else None
+            if meta is not None and (project is None or self._path_key(meta.project.real_path)
+                                     == self._path_key(project.real_path)):
+                name = self._renames.get(session_id)
+                return replace(meta, title=name) if name else meta
+            return None
         if session_type == "devin":
             index = getattr(self, "_devin_index", None)
             record = index.get(session_id) if index is not None else None
@@ -11838,6 +11944,9 @@ class App:
             if session is None:
                 self._set_status("No session selected to delete.")
                 return
+            if not self._modes().resolve(session.session_type).supports_delete:
+                self._set_status("Saved Cursor chat deletion is unavailable in Railmux.", "tip")
+                return
             title = session.display_title
             lineage_count = len(self._session_identity_ids(session))
             detail = provider_adapter.adapter_for(
@@ -11902,6 +12011,8 @@ class App:
         the Claude JSONL + session-env, run ``codex delete``, or run
         ``devin rm``, and refresh the UI so pane rows stay aligned."""
         self._close_modal()
+        if not self._modes().resolve(session.session_type).supports_delete:
+            return
         if session.session_type == "devin" and self._warn_missing_mode_binary(DEVIN_MODE):
             return
         self._cleanup_session(
@@ -11924,7 +12035,8 @@ class App:
         an unrelated same-named file in railmux's cwd (#1)."""
         self._close_modal()
         r = self._by_tmux(tmux_name)
-        if r is not None and r.is_legacy:
+        if r is not None and (
+                r.is_legacy or not self._modes().resolve(r.session_type).supports_delete):
             self._kill_tmux_session(tmux_name, r.label, identity_token)
             return
         session_type = r.session_type if r else "claude"
@@ -12729,9 +12841,10 @@ class App:
             *kill_items,
             (_context_menu_label("Term", "t"),
              lambda s=session: self._do_context_term(s)),
-            (_context_menu_label("Delete", "d"),
-             lambda s=session: self._do_context_delete(s)),
         ]
+        if self._modes().resolve(session.session_type).supports_delete:
+            items.append((_context_menu_label("Delete", "d"),
+                          lambda s=session: self._do_context_delete(s)))
         menu = ContextMenu(items, on_close=self._close_modal)
         self._show_overlay(menu, width=36, height=16,
                            click_outside_to_close=True,
@@ -12957,6 +13070,8 @@ class App:
         self._open_managed_terminal(session.project.real_path)
 
     def _do_context_delete(self, session: SessionMeta) -> None:
+        if not self._modes().resolve(session.session_type).supports_delete:
+            return
         title = session.display_title
         detail = provider_adapter.adapter_for(
             session.session_type

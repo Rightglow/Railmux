@@ -19,6 +19,7 @@ class ProjectSource(str, Enum):
     CLAUDE = "claude"
     CODEX = "codex"
     DEVIN = "devin"
+    CURSOR = "cursor"
 
 
 @dataclass(frozen=True)
@@ -33,6 +34,7 @@ class AgentMode:
     binary_config_attr: str = "claude_binary"
     login_shell: bool = False
     prompt_for_auto_run: bool = False
+    supports_delete: bool = True
 
 
 class ModeRegistry:
@@ -111,5 +113,16 @@ DEVIN_MODE = AgentMode(
     prompt_for_auto_run=True,
 )
 
+CURSOR_MODE = AgentMode(
+    key="cursor",
+    label="Cursor",
+    tmux_prefix="cu-",
+    session_type="cursor",
+    project_source=ProjectSource.CURSOR,
+    binary_config_attr="cursor_binary",
+    login_shell=True,
+    supports_delete=False,
+)
+
 DEFAULT_MODE_REGISTRY = ModeRegistry(
-    (CLAUDE_MODE, CODEX_MODE, DEVIN_MODE), default_key=CLAUDE_MODE.key)
+    (CLAUDE_MODE, CODEX_MODE, DEVIN_MODE, CURSOR_MODE), default_key=CLAUDE_MODE.key)

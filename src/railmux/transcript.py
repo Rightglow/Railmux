@@ -15,6 +15,8 @@ import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from railmux.cursor_index import message_text as cursor_message_text
+
 # ── ANSI styles ──────────────────────────────────────────────────────────
 BOLD = "\033[1m"
 DIM = "\033[2m"
@@ -1129,6 +1131,36 @@ def _format_devin_transcript(
                 yield from tools
 
 
+def _format_cursor_transcript(
+    source: Path | object, width: int | None, preview_limit: int | None,
+):
+    def render(lines):
+        for raw in lines:
+            try:
+                turn = cursor_message_text(json.loads(raw))
+            except (ValueError, RecursionError):
+                continue
+            if turn is None:
+                continue
+            role, body = turn
+            clean = _sanitize_text(body).strip()
+            if not clean:
+                continue
+            colour, label = (CYAN, "You") if role == "user" else (GREEN, "Cursor")
+            yield f"\n{BOLD}{colour}━━━ {label} ━━━{RESET}\n"
+            rows = _markdown_lines(clean.splitlines(), width) if role == "assistant" else clean.splitlines()
+            yield "\n".join(_wrap_rows(rows, width, 0, cjk_breaks=True)) + "\n"
+
+    if isinstance(source, Path):
+        if preview_limit is not None:
+            yield from render(_tail_utf8_lines(source, preview_limit))
+        else:
+            with source.open(encoding="utf-8", errors="replace") as stream:
+                yield from render(stream)
+    else:
+        yield from render(source)
+
+
 def format_transcript(
     source: Path | object,
     fmt: str | None = None,
@@ -1142,19 +1174,22 @@ def format_transcript(
 
     *source* may be a ``Path`` or any file-like object (e.g. ``sys.stdin``).
 
-    *fmt* is an optional explicit format hint (``"codex"``, ``"claude"``, or
-    ``"devin"``). When omitted (the default), the format is auto-detected from
+    *fmt* is an optional explicit format hint (``"codex"``, ``"claude"``,
+    ``"devin"``, or ``"cursor"``). When omitted, the format is auto-detected from
     the record types actually present in the stream, so a bounded Codex rollout
     whose leading ``session_meta`` header was omitted still renders as Codex.
 
-    *width* (Claude native history only) wraps rows and draws tables for a
-    pane of that many cells.
+    *width* wraps native Claude or Cursor rows and draws tables for a pane of
+    that many cells.
 
     Callers should write each chunk to stdout, e.g.::
 
         for chunk in format_transcript(path_or_file):
             sys.stdout.write(chunk)
     """
+    if fmt == "cursor":
+        yield from _format_cursor_transcript(source, width, preview_limit)
+        return
     if fmt == "devin":
         yield from _format_devin_transcript(
             source, session_id=session_id, preview_limit=preview_limit,
@@ -1431,7 +1466,7 @@ def main(argv: list[str] | None = None) -> None:
             args.append(tok)
     if not args:
         print(
-            "Usage: python3 -m railmux.transcript [--format codex|claude|devin] "
+            "Usage: python3 -m railmux.transcript [--format codex|claude|devin|cursor] "
             "[--session-id ID] [--preview-limit N] "
             "<jsonl_path|- for stdin>",
             file=sys.stderr,

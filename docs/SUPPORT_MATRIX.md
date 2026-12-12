@@ -63,7 +63,7 @@ pane-bounded drag-to-copy and is not the same as `railmux ssh HOST`.
 | Clickable tmux status ranges and compact `[R][1][2]` labels | tmux 3.4 or newer; keyboard navigation remains portable. |
 | Native Windows full-screen renderer | Windows Terminal 1.24.10621 or newer. This is a host requirement, not a `pip` dependency. `WT_SESSION` is the conservative 0.4 capability gate; `TERM=xterm-256color` alone does not identify a terminal product or synchronized-output support. conhost, IDE terminals, and third-party native Windows terminals are best effort until separately field-validated. |
 | Native Windows `railmux ssh` repaint | A managed MSYS2 client with the validated Windows Terminal marker commits each complete changed-row/overlay/status/cursor repaint inside one DEC synchronized-output boundary. The opaque marker is neither persisted nor transmitted; other terminal hosts keep the ordinary byte-exact repaint path. |
-| Providers | Claude Code or Codex for stable support. Devin is a POSIX/WSL development preview, including on POSIX SSH hosts. |
+| Providers | Claude Code or Codex for stable support. Devin is a POSIX/WSL development preview, including on POSIX SSH hosts. Cursor Agent is a Linux development preview. |
 | History preview | `less`; provider rollout/history files must remain readable. |
 | Managed file viewer | Remote `vim` for supported files; missing Vim falls back without mutating the file. |
 | Mouse | Terminal must report SGR-compatible mouse events to the application. Right-click and hover may require separate terminal settings. |
@@ -94,6 +94,7 @@ product capability.
 | P12 | Switch provider modes without stopping agents in other modes | Supported | Supported | `m`, the clickable status label, and More → Mode open the same picker. Options → Agent mode offers the same providers, including hidden or unavailable modes with running sessions. Each mode keeps its sidebar cursor and viewport during switching. |
 | P13 | Devin local conversations | Development preview on POSIX/WSL | Development preview on POSIX hosts | CLI discovery, start/resume, optional bypass mode (`[devin] auto_run`), Running, stop, session deletion (`devin rm`), live busy/blocked/done/idle status dots, saved-history Preview (`Space`), sidecar rename/star, and info. Managed live history on `railmux ssh` defaults to styled pane capture with leaked prompt-box cleanup and an independent native scrolling option. W07 Ask Railmux is unavailable. Real Linux CLI/tmux validation; macOS and WSL provider flows lack manual evidence. |
 | P14 | Cross-provider session search and Running scope | Supported | Supported | Sidebar `g` and More → Search find running, recent, and starred sessions. Click the Running scope button or press `a` in Running to toggle all agents for this invocation. Running choices retain the exact local binding and saved choices use ordinary provider lease checks. |
+| P15 | Cursor Agent local CLI conversations | Linux development preview | Linux agent host development preview | CLI discovery, new/resume, Running, stop, saved Preview, rename/star/info, cross-provider search, and independent Local/Native history. Exact new-chat attachment requires Linux procfs. Cursor IDE/cloud chats, saved-chat Delete, and W07 are unavailable. Verified local CLI version/command contract and real stored chat indexing. Interactive/authenticated provider use and additional platforms remain field-test items. |
 
 ### Workspace, lifecycle, and configuration
 
@@ -164,7 +165,7 @@ restoration after `Ctrl-]`, detach, error, and network loss.
 
 ## Adding another provider
 
-The current provider registry can name a third mode, but a provider is not
+The current registry can name additional modes, but a provider is not
 complete until all applicable behavior below has a real adapter and tests.
 OpenCode is therefore **planned**, not currently supported.
 

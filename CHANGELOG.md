@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Preview Cursor Agent support on Linux. Start and resume CLI chats, read
+  saved conversations in Preview, and use per-pane Local history over SSH.
+
 ## [0.5.3] - 2026-12-12
 
 ### Added

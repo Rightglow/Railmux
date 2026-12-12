@@ -3785,3 +3785,56 @@ def test_real_tmux_swap_recovery_direct_kill_and_fallback(isolated_tmux):
     # and immediately destroyed fallback_pane.
     assert _wait_until(
         lambda: tmux_ctl.session_attached_count("agent-b") == 2)
+
+
+def test_real_cursor_alternate_screen_locally_scrolls_verified_chat(
+    isolated_tmux, monkeypatch, tmp_path,
+):
+    from railmux import cursor_index
+
+    _require_tmux((3, 0), "pane-local Cursor history metadata")
+    session, controller, socket_path = isolated_tmux
+    tmux = ["tmux", "-S", socket_path]
+    monkeypatch.setattr(tmux_server, "tmux_argv", lambda *args: [*tmux, *args])
+    monkeypatch.setattr(
+        fast_display_server, "_terminal_history_policies", lambda: ("native", "local", "local"),
+    )
+    root = tmp_path / ".cursor"
+    monkeypatch.setattr(cursor_index, "home", lambda: root)
+    chat_id = "9d1a7459-c67b-4cee-97ff-d82efdd636fb"
+    path = root / "projects" / "demo" / "agent-transcripts" / chat_id / f"{chat_id}.jsonl"
+    path.parent.mkdir(parents=True)
+    anchor = "The shared anchor only appears once at the seam."
+    path.write_text(
+        "".join(json.dumps({
+            "role": "assistant", "message": {"content": [{"type": "text", "text": reply}]},
+        }) + "\n" for reply in ("Saved first answer", anchor))
+    )
+    marker = tmux_server.encode_transcript_source("cursor", chat_id, path)
+    assert marker is not None
+
+    subprocess.run([*tmux, "resize-window", "-t", session, "-x", "150", "-y", "30"],
+                   check=True)
+    subprocess.run([*tmux, "set-window-option", "-t", session,
+                    "@railmux_controller_pane", controller], check=True)
+    output = f"printf '\\033[?1049h%s\\n%s' {shlex.quote(anchor)} 'Cursor input'; sleep 60"
+    pane = subprocess.check_output([
+        *tmux, "split-window", "-d", "-h", "-P", "-F", "#{pane_id}", "-t", session, output,
+    ], text=True).strip()
+    subprocess.run([*tmux, "set-option", "-p", "-t", pane, tmux_server.HISTORY_PROVIDER_OPTION,
+                    "cursor"], check=True)
+    subprocess.run([*tmux, "set-option", "-p", "-t", pane, tmux_server.TRANSCRIPT_SOURCE_OPTION,
+                    marker], check=True)
+    session_id = subprocess.check_output(
+        [*tmux, "display-message", "-p", "-t", session, "#{session_id}"], text=True,
+    ).strip()
+    assert _wait_until(lambda: subprocess.check_output(
+        [*tmux, "display-message", "-p", "-t", pane, "#{alternate_on}"], text=True,
+    ).strip() == "1")
+    pyte = fast_display_server._extended_pyte(__import__("pyte"))
+    batch = fast_display_server.capture_history_batch(pyte, session_id, 1, 100)
+    snapshot, = batch.snapshots
+    assert snapshot.pane_id == pane and snapshot.transcript_backed
+    assert any(b"Saved first answer" in row for row in snapshot.lines)
+    assert sum(anchor.encode() in row for row in snapshot.lines) == 1
+    assert any(b"Cursor input" in row for row in snapshot.lines)

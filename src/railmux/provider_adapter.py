@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
-from railmux import devin_index
+from railmux import cursor_index, devin_index
 from railmux.launcher import (
     build_codex_new_command,
     build_codex_resume_command,
@@ -126,6 +126,28 @@ def _devin_preview(_app: App, session: SessionMeta) -> Path | None:
     return devin_index.preview_source(session.session_id)
 
 
+def _cursor_new(_app: App, binary: str, _cwd: Path) -> tuple[list[str], None]:
+    return cursor_index.command(binary), None
+
+
+def _cursor_resume(
+    _app: App, binary: str, session: SessionMeta, _cwd: Path,
+) -> tuple[list[str], None]:
+    return cursor_index.command(binary, session.session_id), None
+
+
+def _cursor_lease_root(_app: App) -> Path:
+    return cursor_index.home()
+
+
+def _cursor_cannot_delete(_lineage_count: int) -> str:
+    return "Cursor chat deletion is unavailable in Railmux."
+
+
+def _cursor_kill_detail(_lineage_count: int) -> str:
+    return "The detached tmux session will be killed. Its Cursor chat is retained."
+
+
 def _file_delete_detail(lineage_count: int) -> str:
     if lineage_count > 1:
         return (
@@ -235,9 +257,23 @@ DEVIN_ADAPTER = ProviderAdapter(
     delete_running_detail=_devin_running_delete_detail,
 )
 
+CURSOR_ADAPTER = ProviderAdapter(
+    key="cursor",
+    label="Cursor",
+    short_label="Cursor",
+    preview_format="cursor",
+    auto_run=None,
+    build_new=_cursor_new,
+    build_resume=_cursor_resume,
+    lease_root=_cursor_lease_root,
+    preview_path=_claude_preview,
+    delete_session_detail=_cursor_cannot_delete,
+    delete_running_detail=_cursor_kill_detail,
+)
+
 PROVIDER_ADAPTERS: dict[str, ProviderAdapter] = {
     adapter.key: adapter
-    for adapter in (CLAUDE_ADAPTER, CODEX_ADAPTER, DEVIN_ADAPTER)
+    for adapter in (CLAUDE_ADAPTER, CODEX_ADAPTER, DEVIN_ADAPTER, CURSOR_ADAPTER)
 }
 
 

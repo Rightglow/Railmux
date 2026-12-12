@@ -42,6 +42,7 @@ from typing import Callable, Sequence
 
 from railmux import (
     __version__,
+    cursor_index,
     image_paste,
     local_open,
     restart_state,
@@ -265,6 +266,7 @@ class _PaneGeometry:
     native_history: bool = False
     codex_pane: bool = False
     devin_pane: bool = False
+    cursor_pane: bool = False
 
 
 @dataclass
@@ -404,7 +406,7 @@ _INFERRED_TRANSCRIPTS: OrderedDict[tuple[str, int], tuple[bool, str | None]] = (
 )
 _INFERRED_TRANSCRIPT_LIMIT = 8
 _PANE_GEOMETRY_CACHE: OrderedDict[
-    tuple[str, str, str, str], tuple[float, tuple[_PaneGeometry, ...]]
+    tuple[str, str, str, str, str], tuple[float, tuple[_PaneGeometry, ...]]
 ] = OrderedDict()
 _PANE_GEOMETRY_CACHE_LIMIT = 8
 _PANE_GEOMETRY_CACHE_TTL = 0.25
@@ -811,11 +813,11 @@ def _pane_at_pointer(
 
 
 _TERMINAL_HISTORY_SIGNATURE: tuple[int, int, int, int] | None = None
-_TERMINAL_HISTORY_POLICIES = ("native", "local")
+_TERMINAL_HISTORY_POLICIES = ("native", "local", "local")
 
 
-def _terminal_history_policies() -> tuple[str, str]:
-    """Reread both policies together when the settings file changes."""
+def _terminal_history_policies() -> tuple[str, str, str]:
+    """Reread provider policies together when the settings file changes."""
     global _TERMINAL_HISTORY_SIGNATURE, _TERMINAL_HISTORY_POLICIES
     try:
         info = os.stat(default_config_path())
@@ -837,9 +839,9 @@ def _list_agent_panes(
     """Return one coherent, fail-closed generation of visible agent panes."""
     if claude_history_policy is None:
         claude_history_policy = Settings().claude_history_policy
-    codex_history_policy, devin_history_policy = _terminal_history_policies()
+    codex_history_policy, devin_history_policy, cursor_history_policy = _terminal_history_policies()
     cache_key = (session_id, claude_history_policy, codex_history_policy,
-                 devin_history_policy)
+                 devin_history_policy, cursor_history_policy)
     now = time.monotonic()
     cached = _PANE_GEOMETRY_CACHE.get(cache_key) if use_cache else None
     if cached is not None and now - cached[0] <= _PANE_GEOMETRY_CACHE_TTL:
@@ -950,7 +952,11 @@ def _list_agent_panes(
             and transcript_locator.provider == "codex"
         )
         devin_pane = fields[19] == "devin"
-        native_history = devin_pane and devin_history_policy == "native"
+        cursor_pane = fields[19] == "cursor"
+        native_history = (
+            devin_pane and devin_history_policy == "native"
+            or cursor_pane and cursor_history_policy == "native"
+        )
         route_server_identity = (
             str(history_server.server_pid)
             if history_server is not None
@@ -994,7 +1000,7 @@ def _list_agent_panes(
                         # The exact pane birth is carried separately in
                         # route_generation. Invalidate this pane's overlay
                         # when its effective wheel policy changes.
-                        (2 if native_history else 1) if devin_pane
+                        (2 if native_history else 1) if devin_pane or cursor_pane
                         else _history_generation(history_marker, route_server_identity)
                     ),
                     route_generation=_route_generation(
@@ -1005,6 +1011,7 @@ def _list_agent_panes(
                     native_history=native_history,
                     codex_pane=codex_pane,
                     devin_pane=devin_pane,
+                    cursor_pane=cursor_pane,
                 ),
             )
         )
@@ -1894,7 +1901,7 @@ def _transcript_rows(
         ):
             _TRANSCRIPT_CACHE.move_to_end(key)
             return cached
-        # Both providers' native projections are pre-wrapped to the pane.
+        # Transcript projections are pre-wrapped to the pane.
         format_width = width
         format_key = (str(source.path), source.provider, format_width)
         formatted_entry = _TRANSCRIPT_FORMAT_CACHE.get(format_key)
@@ -2519,6 +2526,8 @@ def _capture_pane_history(
     timeline_format = (
         f"{timeline_marker} #{{history_size}} #{{pane_height}} #{{alternate_on}}"
     )
+    if pane.cursor_pane:
+        timeline_format += " #{pane_pid}"
     try:
         if pane.history_server is not None and pane.history_pane_id is not None:
             if not tmux_server.target_is_live(pane.history_server, timeout=0.25):
@@ -2570,10 +2579,11 @@ def _capture_pane_history(
     captured_history_size = pane.history_size
     captured_height = pane.height
     alternate_on = pane.alternate_on
+    captured_pid = None
     encoded_marker = timeline_marker.encode("ascii") + b" "
     if raw_lines and raw_lines[-1].startswith(encoded_marker):
         fields = raw_lines.pop().split(b" ")
-        if len(fields) in (3, 4):
+        if len(fields) in (3, 4, 5):
             try:
                 marker_history_size = int(fields[1])
                 marker_height = int(fields[2])
@@ -2583,8 +2593,10 @@ def _capture_pane_history(
                 if marker_history_size >= 0 and marker_height > 0:
                     captured_history_size = marker_history_size
                     captured_height = marker_height
-                    if len(fields) == 4 and fields[3] in (b"0", b"1"):
+                    if len(fields) >= 4 and fields[3] in (b"0", b"1"):
                         alternate_on = fields[3] == b"1"
+                    if len(fields) == 5 and fields[4].isdigit():
+                        captured_pid = int(fields[4])
     # Retain the newest suffix when the styled representation reaches its byte
     # budget. Iterate backwards so an oversized response never sacrifices the
     # pane's current viewport merely to retain older scrollback.
@@ -2594,6 +2606,16 @@ def _capture_pane_history(
     # ``None`` is retained only for old/test geometry that predates the
     # provider field; every validated live marker carries an explicit value.
     transcript_provider = pane.transcript_provider or "claude"
+    cursor_transcript = False
+    if (pane.cursor_pane and transcript_provider == "cursor"
+            and pane.transcript_source and alternate_on and captured_history_size == 0):
+        cursor_transcript = True
+        if captured_pid:
+            writer_ids = cursor_index.open_chat_ids(
+                (captured_pid, *tmux_ctl.descendant_pids(captured_pid)), cursor_index.home())
+            if writer_ids:
+                source = tmux_server.decode_transcript_source(pane.transcript_source)
+                cursor_transcript = source is not None and writer_ids == {source.session_id}
     if (
         pane.transcript_backed
         and pane.transcript_source
@@ -2618,6 +2640,7 @@ def _capture_pane_history(
                 and alternate_on
                 and captured_history_size == 0
             )
+            or cursor_transcript
         )
     ):
         transcript_entry = _transcript_rows(

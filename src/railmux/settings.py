@@ -25,6 +25,7 @@ MANAGED_CONFIG_KEYS: dict[str, tuple[str, ...]] = {
     "tmux": ("binary",),
     "claude": ("binary",),
     "devin": ("binary", "auto_run", "default_model"),
+    "cursor": ("binary",),
     "codex": ("binary", "home", "auto_run", "default_model"),
     "environment": ("locale",),
     "providers": ("hidden",),
@@ -34,7 +35,7 @@ MANAGED_CONFIG_KEYS: dict[str, tuple[str, ...]] = {
     "live": ("poll_interval_ms", "agent_transport"),
     "interaction": (
         "history_lines", "claude_history", "codex_history", "devin_history",
-        "path_open", "notification_sound", "pane_headers",
+        "cursor_history", "path_open", "notification_sound", "pane_headers",
     ),
     "ssh": ("history_lines", "claude_history", "path_open"),
 }
@@ -199,7 +200,7 @@ class Settings:
 
     # -- Program paths and locale --------------------------------------
     def set_program_binary(self, section: str, value: str) -> bool:
-        if section not in {"tmux", "claude", "codex", "devin"} or not value.strip():
+        if section not in {"tmux", "claude", "codex", "devin", "cursor"} or not value.strip():
             return False
         return self._update_section(section, {"binary": value})
 
@@ -328,12 +329,13 @@ class Settings:
     def devin_history_policy(self) -> str:
         return self.terminal_history_policies()[1]
 
-    def terminal_history_policies(self) -> tuple[str, str]:
-        """Return Codex and Devin policies from the same settings read."""
+    def terminal_history_policies(self) -> tuple[str, str, str]:
+        """Return provider history policies from the same settings read."""
         self._load()
         return (
             self._choice_policy("interaction", "codex_history", "interaction.codex_history", default="native"),
             self._choice_policy("interaction", "devin_history", "interaction.devin_history", default="local"),
+            self._choice_policy("interaction", "cursor_history", "interaction.cursor_history", default="local"),
         )
 
     def set_codex_history_policy(self, policy: str) -> bool:
@@ -343,6 +345,14 @@ class Settings:
     def set_devin_history_policy(self, policy: str) -> bool:
         return self._set_choice_policy(
             "interaction", "devin_history", "interaction.devin_history", policy)
+
+    @property
+    def cursor_history_policy(self) -> str:
+        return self.terminal_history_policies()[2]
+
+    def set_cursor_history_policy(self, policy: str) -> bool:
+        return self._set_choice_policy(
+            "interaction", "cursor_history", "interaction.cursor_history", policy)
 
     def set_hidden_modes(self, keys: tuple[str, ...]) -> bool:
         modes = tuple(mode.key for mode in DEFAULT_MODE_REGISTRY.modes)

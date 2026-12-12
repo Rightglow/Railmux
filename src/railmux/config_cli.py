@@ -10,6 +10,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Iterator, TextIO
 
+from railmux import cursor_index
 from railmux.config import ConfigError, default_config_path, load_config
 from railmux.modes import DEFAULT_MODE_REGISTRY, DEVIN_MODE
 from railmux.provider_paths import running_in_windows_wrapper
@@ -146,6 +147,13 @@ _BEHAVIOR_SETTINGS = (
          ("on", "Ring bell when a background session finishes or blocks")),
         "set_notification_sound_policy",
     ),
+    _PolicySetting(
+        "Cursor managed history", "interaction", "cursor_history",
+        "cursor_history_policy",
+        (("local", "Always use smooth local history"),
+         ("native", "Always use native terminal scrolling")),
+        "set_cursor_history_policy",
+    ),
 )
 
 _RELEASED_POLICIES = 5
@@ -158,7 +166,7 @@ _BEHAVIOR_KEYS = {
     "updates": ("auto_update",),
     "interaction": (
         "history_lines", "claude_history", "codex_history", "devin_history",
-        "path_open", "notification_sound",
+        "cursor_history", "path_open", "notification_sound",
     ),
     "ssh": ("history_lines", "claude_history", "path_open"),
 }
@@ -166,6 +174,7 @@ _PROGRAM_KEYS = {
     "tmux": ("binary",),
     "claude": ("binary",),
     "devin": ("binary",),
+    "cursor": ("binary",),
     "codex": ("binary",),
 }
 _ENVIRONMENT_KEYS = {"environment": ("locale",)}
@@ -454,6 +463,7 @@ def _behavior_menu(
             "path_open_policy": settings.path_open_policy,
             "codex_history_policy": settings.codex_history_policy,
             "devin_history_policy": settings.devin_history_policy,
+            "cursor_history_policy": settings.cursor_history_policy,
             "devin_bypass_policy": settings.devin_bypass_policy,
             "notification_sound_policy": settings.notification_sound_policy,
         }
@@ -502,6 +512,7 @@ def _behavior_menu(
                         "claude_history",
                         "codex_history",
                         "devin_history",
+                        "cursor_history",
                         "path_open",
                     )
                     behavior_keys["ssh"] = ("claude_history", "path_open")
@@ -604,7 +615,7 @@ def _program_menu(
     remote_context: bool,
 ) -> object | None:
     programs = (("tmux", "tmux"), ("claude", "Claude"), ("codex", "Codex"),
-                ("devin", "Devin"))
+                ("devin", "Devin"), ("cursor", "Cursor"))
     while True:
         config = load_config()
         _render_category_header(
@@ -617,7 +628,8 @@ def _program_menu(
             info = [binary]
             if section == DEVIN_MODE.key and running_in_windows_wrapper():
                 info.append("unavailable in native Windows")
-            elif shutil.which(normalized_command(binary)) is None:
+            elif shutil.which(cursor_index.resolve_command(normalized_command(binary))
+                              if section == "cursor" else normalized_command(binary)) is None:
                 info.append("executable not found")
             if section in config.hidden_modes:
                 info.append("hidden from mode switching")
@@ -829,7 +841,7 @@ def _recover_invalid_config(
 def _managed_reset_keys(*, remote_context: bool) -> dict[str, tuple[str, ...]]:
     keys = dict(MANAGED_CONFIG_KEYS)
     if remote_context:
-        keys["interaction"] = ("claude_history", "codex_history", "devin_history", "path_open")
+        keys["interaction"] = ("claude_history", "codex_history", "devin_history", "cursor_history", "path_open")
         keys["ssh"] = ("claude_history", "path_open")
     return keys
 
