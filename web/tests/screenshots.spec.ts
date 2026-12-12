@@ -149,7 +149,7 @@ test("reserve compact projection for the mobile recording", async () => {
   expect(headers[1].cast).toContain("OpenAI Codex (v0.145.0)");
   expect(headers[2].cast).toContain("Preview stopped session");
   expect(headers[2].cast).toContain("Read-only history preview");
-  expect(headers[2].cast).toContain("(no running Claude Code sessions)");
+  expect(headers[2].cast).toContain("(no running Claude sessions)");
   expect(headers[2].cast).toContain("Start an empty session");
   expect(headers[2].cast).not.toContain("Verify responsive layout gates");
   expect(headers[2].cast).toContain("Switch to Polish SSH history");
