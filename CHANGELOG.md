@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.4.dev1] - 2026-12-12
+
 ### Added
 
 - Preview Cursor Agent support on Linux. Start and resume CLI chats, read
@@ -4137,6 +4139,7 @@ made after 0.2.21.
 - Initial PyPI release under the Railmux name.
 
 [Unreleased]: https://github.com/Rightglow/Railmux/compare/v0.5.3...HEAD
+[0.5.4.dev1]: https://github.com/Rightglow/Railmux/compare/v0.5.3...v0.5.4.dev1
 [0.5.3]: https://github.com/Rightglow/Railmux/compare/v0.5.2...v0.5.3
 [0.5.0]: https://github.com/Rightglow/Railmux/compare/v0.4.2...v0.5.0
 [0.5.0rc4]: https://github.com/Rightglow/Railmux/compare/v0.5.0rc3...v0.5.0rc4
