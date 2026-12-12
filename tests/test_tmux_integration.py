@@ -47,6 +47,7 @@ from railmux.fast_display_protocol import (
     REMOTE_ATTACH_ACCEPTED,
     REMOTE_HELLO_PREFIX,
     REMOTE_START,
+    VERSIONED_START,
     RemoteExit,
     TerminalMode,
     encode_input,
@@ -2033,7 +2034,7 @@ def test_real_remote_display_soft_quit_keeps_tmux_responsive(
         ):
             return ""
 
-    def launch_helper() -> subprocess.Popen:
+    def launch_helper(start: bytes) -> subprocess.Popen:
         helper = subprocess.Popen(
             [
                 sys.executable,
@@ -2055,7 +2056,7 @@ def test_real_remote_display_soft_quit_keeps_tmux_responsive(
         assert helper.stdin is not None
         assert helper.stdout is not None
         assert helper.stdout.readline().startswith(REMOTE_HELLO_PREFIX)
-        helper.stdin.write(REMOTE_START)
+        helper.stdin.write(start)
         helper.stdin.flush()
         assert helper.stdout.readline() == REMOTE_ATTACH_ACCEPTED
 
@@ -2073,10 +2074,26 @@ def test_real_remote_display_soft_quit_keeps_tmux_responsive(
         drain_threads.append(drain_thread)
         return helper
 
+    def check_versions(helper: subprocess.Popen, version: str) -> None:
+        def send(keys: bytes) -> None:
+            helper.stdin.write(encode_input(keys))
+            helper.stdin.flush()
+
+        send(b"o")
+        assert _wait_until(lambda: "SSH · 1 connected" in captured_railmux(), timeout=3.0), captured_railmux()
+        send(b"\x1b[A\r")
+        assert _wait_until(
+            lambda: f"Client        {version}" in captured_railmux(), timeout=3.0
+        ), captured_railmux()
+        assert f"protocol {PROTOCOL_VERSION}" in captured_railmux()
+        send(b"\x1b")
+        assert _wait_until(lambda: "SSH & versions" not in captured_railmux(), timeout=3.0)
+
     try:
-        process = launch_helper()
+        process = launch_helper(VERSIONED_START + b"1.2.3.dev4\n")
         assert _wait_until(
             lambda: bool(re.search(r"q\s+Quit", captured_railmux())), timeout=8.0)
+        check_versions(process, "1.2.3.dev4")
 
         tmux("new-session", "-d", "-s", "integration-agent", "sleep", "60")
         process.terminate()
@@ -2088,9 +2105,10 @@ def test_real_remote_display_soft_quit_keeps_tmux_responsive(
             "has-session", "-t", "integration-agent", check=False
         ).returncode == 0
 
-        process = launch_helper()
+        process = launch_helper(REMOTE_START)
         assert _wait_until(
             lambda: bool(re.search(r"q\s+Quit", captured_railmux())), timeout=8.0)
+        check_versions(process, "unknown")
         process.stdin.write(encode_input(b"q"))
         process.stdin.flush()
         assert _wait_until(

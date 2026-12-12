@@ -1138,11 +1138,22 @@ def test_compatible_remote_is_confirmed_before_attach(monkeypatch):
 
     assert selected is process
     assert process.stdin.getvalue() == REMOTE_START
+    assert fast_display_client._version_notice(args) == f"SSH {fast_display_client.__version__} · "
     assert stages == [
         "Connecting to remote host…",
         "Checking Railmux versions…",
         "Attaching to workspace…",
     ]
+
+
+def test_ssh_version_notice_distinguishes_compatible_versions_without_showing_invalid_text():
+    args = parse_client_args(["server"])
+    args._ssh_helper_version = "1.0.dev1"
+    assert fast_display_client._version_notice(args) == (
+        f"Client {fast_display_client.__version__} · remote 1.0.dev1 · "
+    )
+    args._ssh_helper_version = "1.0\ninvalid"
+    assert not fast_display_client._version_notice(args)
 
 
 def test_auto_remote_launch_falls_back_to_windows_and_pins_reconnect_mode(

@@ -123,8 +123,18 @@ your local macOS, Linux, WSL, or native Windows environment and use its
 responsive, locally cached SSH display:
 
 ```bash
+railmux ssh
 railmux ssh your-server
 ```
+
+Run `railmux ssh` to choose a recent host or type an SSH alias, hostname, IP
+address, or `user@host`. Press `Enter` to connect, `Tab` to edit a selection,
+`Del` to forget it, or `Esc` to cancel. If setup fails, edit the address or
+press `Enter` to retry. Supply `HOST` to skip the picker (required in scripts).
+
+Both forms remember the last 20 successful destinations on the client in
+`~/.config/railmux/ssh-hosts.json`. Only the destination is saved, not SSH
+options. Use `~/.ssh/config` aliases for custom ports, keys, or jump hosts.
 
 The local machine needs an OpenSSH-compatible `ssh` executable on `PATH`;
 Railmux checks this before entering its full-screen display.
@@ -245,6 +255,9 @@ filters are marked with `[filtered]` and survive a soft restart; reopening `/`
 shows the current value. Press `Ctrl-U` in the filter editor to clear it, then
 `Enter` to return to the sidebar.
 
+Long titles end in `…`. The footer rotates shortcuts, starting with those
+most relevant to the focused pane and whether the selected session is live.
+
 The first Button Bar row keeps Help, Quit, and Detach visible. Select **More**
 to reveal a second row with **Mode**, **Layout**, **Search**, and **Options**.
 Select **Less** to collapse it. The `m`, `F8`, `g`, and `o` shortcuts work while
@@ -289,10 +302,12 @@ in your last mode if it is still available.
 
 Each mode remembers its project, filters, sidebar cursor, and scroll position
 when you switch. Press `g` in the sidebar or select **More → Search** to find
-running, recent, and starred sessions across agents. Use Tab or the view
+running, recent, and starred sessions across agents. Exact titles rank above
+partial and fuzzy matches, even when a weaker match is running. Use Tab or the view
 button to select All, Running, or Starred. Click the scope beside **Running**
 or press `a` while Running has focus to toggle between the current CLI and
-all running agents. Set agent visibility in `railmux config` under
+all running agents. When all visible rows in **Running → All** belong to
+one project, its name appears once in the header. Set agent visibility in `railmux config` under
 **Program paths → Agent visibility**. The Mode menu
 can still show Running sessions for a hidden or unavailable CLI.
 
@@ -325,10 +340,19 @@ read-only Preview when that chat has a transcript. Running panes stay alive
 across Railmux detach and reconnect. Use Cursor's CLI for model selection and
 tool permissions. Use `k` to stop a live pane and retain its saved chat.
 
+To delete a **stopped** chat, select it in Sessions, press `d` or right-click
+**Delete**, and confirm. This permanently removes the local CLI chat store,
+including its prompt history. Saved transcripts, IDE chats and cloud data remain.
+If the chat is open or Railmux cannot verify its identity, deletion is refused.
+Older panes marked `?` show a terminal title, not a verified chat binding.
+They can block deletion even after a soft quit. Once their work is finished,
+stop those panes and reopen the matching saved chats from Sessions.
+
 In `railmux ssh`, **Options → Cursor history → Local** lets you scroll each
 pane with the wheel or Page Up and Down. **Native** forwards scrolling to the
-remote terminal. Cursor IDE and cloud chats, saved-chat deletion, and Ask
-Railmux are outside the Linux preview.
+remote terminal. In a focused live pane, click within the current line of
+a recognized Cursor prompt to move the caret. Dragging still selects text.
+The Linux preview does not support Cursor IDE chats, cloud chats, or Ask Railmux.
 
 ### Dual-agent layouts
 
@@ -438,6 +462,7 @@ Each running session shows a coloured • reflecting its current state:
 - **Green** — idle (assistant last responded normally)
 - **Yellow** — busy (assistant is processing)
 - **Red** — blocked (waiting for tool approval)
+- **Cyan** — finished in the background, unread
 
 An independent magenta **!** marks an outcome that still needs attention, such
 as an abort or provider error. It does not replace the activity dot: a live
@@ -806,6 +831,13 @@ versions may connect directly, while an incompatible or newer remote version
 produces a guided update prompt. The normal compatibility check waits at most
 60 seconds; after explicit install consent, package download plus handshake may
 use up to 300 seconds and reports timeout separately from an installer exit.
+
+To compare versions after connecting, press `o` in the sidebar, then `↑` and
+`Enter` on the SSH row. Options shows the running workspace version and each
+reporting connection's client, remote helper and protocol. Older clients may
+show `unknown`; older helpers may not appear at all. If the helper was updated
+but the workspace is still running an older version, soft quit (`q`, then `s`)
+and reconnect. This closes all shared views but keeps the agents running.
 
 The default remote workspace starts automatically when absent. During an
 established display, `Ctrl-C` is input for the remote agent. Use `Ctrl-B d` to

@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.4.dev4] - 2026-12-12
+
+### Added
+
+- Run `railmux ssh` without a host to choose, edit or forget recent destinations
+  and retry failed connections. Explicit destinations still connect directly.
+- Click to move the caret on the current Cursor input line over `railmux ssh`.
+- Delete a stopped Cursor CLI chat and its local prompt history from Sessions.
+  Saved transcripts, IDE chats and cloud data are retained.
+- Compare SSH client, remote helper, protocol and running workspace versions
+  in Options. Startup shows when compatible package versions differ.
+
+### Changed
+
+- Show a common project once in Running All. Rotate footer shortcuts based
+  on focus and session status. Rank exact titles above weaker live matches.
+- Hide unavailable Cursor token totals. Show `?` and the terminal title for
+  recovered Cursor panes without a verified chat ID when possible.
+
+### Fixed
+
+- Prevent an older Cursor pane from adopting a different chat based on a
+  tool subprocess or a writable SQLite sidecar.
+
 ## [0.5.4.dev3] - 2026-12-12
 
 ### Fixed
@@ -4157,6 +4181,7 @@ made after 0.2.21.
 - Initial PyPI release under the Railmux name.
 
 [Unreleased]: https://github.com/Rightglow/Railmux/compare/v0.5.3...HEAD
+[0.5.4.dev4]: https://github.com/Rightglow/Railmux/compare/v0.5.4.dev3...v0.5.4.dev4
 [0.5.4.dev3]: https://github.com/Rightglow/Railmux/compare/v0.5.4.dev2...v0.5.4.dev3
 [0.5.4.dev2]: https://github.com/Rightglow/Railmux/compare/v0.5.4.dev1...v0.5.4.dev2
 [0.5.4.dev1]: https://github.com/Rightglow/Railmux/compare/v0.5.3...v0.5.4.dev1

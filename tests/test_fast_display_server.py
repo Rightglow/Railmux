@@ -3,6 +3,7 @@ from __future__ import annotations
 import inspect
 import io
 import json
+import os
 import select
 import shlex
 import subprocess
@@ -25,6 +26,7 @@ from railmux.fast_display_protocol import (
     REMOTE_CONFIG_PROTOCOL,
     REMOTE_ATTACH_BUSY,
     REMOTE_START,
+    VERSIONED_START,
     ServerMessageDecoder,
     TerminalMode,
     encode_history_snapshot,
@@ -247,6 +249,7 @@ def test_remote_server_hello_reports_version_protocol_and_dependency(monkeypatch
         PROTOCOL_VERSION,
         True,
         config_protocol=REMOTE_CONFIG_PROTOCOL,
+        versioned_start=True,
     )
 
 
@@ -262,26 +265,38 @@ def test_remote_server_hello_identifies_managed_windows_runtime(monkeypatch):
     assert hello.platform == "windows-msys2"
 
 
-def test_remote_server_waits_for_exact_start_confirmation(monkeypatch):
-    remote_input = MagicMock(buffer=io.BytesIO(REMOTE_START))
-    monkeypatch.setattr(fast_display_server.sys, "stdin", remote_input)
-    monkeypatch.setattr(
-        fast_display_server.select,
-        "select",
-        lambda *_args: ([remote_input.buffer], [], []),
-    )
+@pytest.mark.parametrize("capable", [True, False])
+def test_start_version_requires_opt_in_and_preserves_following_input(monkeypatch, capable):
+    hello = RemoteHello("1.0", PROTOCOL_VERSION, True, versioned_start=capable)
+    read, write = os.pipe()
+    with os.fdopen(read, "rb") as reader, os.fdopen(write, "wb") as writer:
+        monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=reader))
+        fast_display_client._send_start(SimpleNamespace(stdin=writer), hello)
+        os.write(write, b"next")
+        writer.close()
+        expected = fast_display_client.__version__ if capable else "unknown"
+        assert fast_display_server._await_client_start() == expected
+        assert os.read(read, 4) == b"next"
 
-    assert fast_display_server._await_client_start() is True
 
-    remote_input.buffer = io.BytesIO(b"wrong\n")
-    assert fast_display_server._await_client_start() is False
+@pytest.mark.parametrize("payload", [
+    b"wrong\n", REMOTE_START.rstrip(), VERSIONED_START + b"1.0",
+    VERSIONED_START + b"1" * 65 + b"\n", VERSIONED_START + b"1.0 client\n",
+    VERSIONED_START + b"1.0\x1b\n",
+])
+def test_remote_server_rejects_malformed_or_stalled_start(monkeypatch, payload):
+    read, write = os.pipe()
+    with os.fdopen(read, "rb") as reader, os.fdopen(write, "wb"):
+        monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=reader))
+        os.write(write, payload)
+        assert fast_display_server._await_client_start(timeout=0.05) is None
 
 
 def test_remote_server_missing_dependency_never_touches_tmux(monkeypatch):
     monkeypatch.setattr(fast_display_server, "_fast_dependency_ready", lambda: False)
     emit = MagicMock()
     monkeypatch.setattr(fast_display_server, "_emit_remote_hello", emit)
-    monkeypatch.setattr(fast_display_server, "_await_client_start", lambda: True)
+    monkeypatch.setattr(fast_display_server, "_await_client_start", lambda: "unknown")
     socket_label = MagicMock()
     monkeypatch.setattr(fast_display_server.tmux_server, "socket_label", socket_label)
 
@@ -317,7 +332,7 @@ def test_remote_server_reports_missing_configured_tmux_without_fallback(
     monkeypatch.setattr(fast_display_server, "_fast_dependency_ready", lambda: True)
     emit = MagicMock()
     monkeypatch.setattr(fast_display_server, "_emit_remote_hello", emit)
-    monkeypatch.setattr(fast_display_server, "_await_client_start", lambda: True)
+    monkeypatch.setattr(fast_display_server, "_await_client_start", lambda: "unknown")
     socket_label = MagicMock()
     monkeypatch.setattr(fast_display_server.tmux_server, "socket_label", socket_label)
 
@@ -341,7 +356,7 @@ def test_remote_protocol_probe_exits_quietly_before_local_upgrade_prompt(
 ):
     monkeypatch.setattr(fast_display_server, "_fast_dependency_ready", lambda: True)
     monkeypatch.setattr(fast_display_server, "_emit_remote_hello", MagicMock())
-    monkeypatch.setattr(fast_display_server, "_await_client_start", lambda: False)
+    monkeypatch.setattr(fast_display_server, "_await_client_start", lambda: None)
 
     result = fast_display_server.main(
         [
@@ -361,7 +376,7 @@ def test_remote_protocol_probe_exits_quietly_before_local_upgrade_prompt(
 def test_remote_server_attaches_only_after_start_confirmation(monkeypatch):
     monkeypatch.setattr(fast_display_server, "_fast_dependency_ready", lambda: True)
     monkeypatch.setattr(fast_display_server, "_emit_remote_hello", MagicMock())
-    monkeypatch.setattr(fast_display_server, "_await_client_start", lambda: True)
+    monkeypatch.setattr(fast_display_server, "_await_client_start", lambda: "1.0")
     monkeypatch.setattr(
         fast_display_server.tmux_server, "socket_label", lambda: "railmux"
     )
@@ -389,6 +404,7 @@ def test_remote_server_attaches_only_after_start_confirmation(monkeypatch):
         80,
         24,
         30.0,
+        client_version="1.0",
         replace_existing_client=False,
         existing_session_only=False,
     )
@@ -397,7 +413,7 @@ def test_remote_server_attaches_only_after_start_confirmation(monkeypatch):
 def test_remote_server_existing_only_flag_reaches_attach_boundary(monkeypatch):
     monkeypatch.setattr(fast_display_server, "_fast_dependency_ready", lambda: True)
     monkeypatch.setattr(fast_display_server, "_emit_remote_hello", MagicMock())
-    monkeypatch.setattr(fast_display_server, "_await_client_start", lambda: True)
+    monkeypatch.setattr(fast_display_server, "_await_client_start", lambda: "unknown")
     monkeypatch.setattr(
         fast_display_server.tmux_server, "socket_label", lambda: "railmux"
     )
@@ -423,6 +439,7 @@ def test_remote_server_existing_only_flag_reaches_attach_boundary(monkeypatch):
         80,
         24,
         20.0,
+        client_version="unknown",
         replace_existing_client=False,
         existing_session_only=True,
     )
@@ -432,7 +449,7 @@ def test_remote_server_busy_status_is_machine_readable(monkeypatch):
     output = io.BytesIO()
     monkeypatch.setattr(fast_display_server, "_fast_dependency_ready", lambda: True)
     monkeypatch.setattr(fast_display_server, "_emit_remote_hello", MagicMock())
-    monkeypatch.setattr(fast_display_server, "_await_client_start", lambda: True)
+    monkeypatch.setattr(fast_display_server, "_await_client_start", lambda: "unknown")
     monkeypatch.setattr(
         fast_display_server.tmux_server, "socket_label", lambda: "railmux"
     )
@@ -483,7 +500,7 @@ def test_current_attach_lock_is_released_before_display_lifetime(monkeypatch):
         lambda *_args: events.append("spawn") or (123, 10),
     )
     monkeypatch.setattr(
-        fast_display_server, "_wait_until_attached", lambda *_args: True
+        fast_display_server, "_wait_until_attached", lambda *_args: ""
     )
     monkeypatch.setattr(
         fast_display_server, "_emit_attach_status", lambda _status: None
@@ -515,7 +532,7 @@ def test_existing_session_only_attach_never_creates_outer_session(monkeypatch):
         fast_display_server, "_spawn_tmux_client", lambda *_args: (123, 10)
     )
     monkeypatch.setattr(
-        fast_display_server, "_wait_until_attached", lambda *_args: True
+        fast_display_server, "_wait_until_attached", lambda *_args: ""
     )
     monkeypatch.setattr(
         fast_display_server, "_emit_attach_status", lambda _status: None
@@ -554,7 +571,7 @@ def test_replacement_reenumerates_clients_inside_attach_lock(monkeypatch):
         fast_display_server, "_spawn_tmux_client", lambda *_args: (123, 10)
     )
     monkeypatch.setattr(
-        fast_display_server, "_wait_until_attached", lambda *_args: True
+        fast_display_server, "_wait_until_attached", lambda *_args: ""
     )
     monkeypatch.setattr(
         fast_display_server, "_emit_attach_status", lambda _status: None
@@ -649,8 +666,9 @@ def test_display_lock_reports_busy_without_unlinking_live_owner(
         fast_display_server._release_display_lock(first)
 
 
-def test_attach_confirmation_matches_exact_child_pid(monkeypatch):
-    rows = iter(("$4 998\n", "$4 123\n"))
+@pytest.mark.parametrize("created, name", [("", ""), ("12345", "@railmux_ssh_123_12345")])
+def test_attach_confirmation_matches_exact_child_pid(monkeypatch, created, name):
+    rows = iter(("$4 998 111\n$5 123 222\n", f"$4 123 {created}\n"))
     monkeypatch.setattr(
         fast_display_server.subprocess,
         "check_output",
@@ -659,7 +677,8 @@ def test_attach_confirmation_matches_exact_child_pid(monkeypatch):
     monkeypatch.setattr(fast_display_server.time, "sleep", lambda _delay: None)
     monkeypatch.setattr(fast_display_server, "_child_exited", lambda _pid: False)
 
-    assert fast_display_server._wait_until_attached("$4", 123, timeout=1.0) is True
+    assert fast_display_server._wait_until_attached("$4", 123, timeout=1.0) == name
+    assert next(rows, None) is None
 
 
 def test_compact_resize_preparation_waits_for_exact_controller_ack(monkeypatch):
@@ -2232,18 +2251,18 @@ def test_terminal_model_preserves_fragmented_http_osc8_targets_in_rows():
         screen,
         terminal.ByteStream(screen),
     )
-    target = b"https://jirasw.nvidia.com/browse/TRT-28431"
+    target = b"https://tasks.example.org/browse/APP-12345"
 
     for chunk in (
         b"\033]8;i",
         b"d=issue;" + target[:20],
         target[20:] + b"\033",
-        b"\\TRT-28431\033]8;;\033\\",
+        b"\\APP-12345\033]8;;\033\\",
     ):
         stream.feed(chunk)
 
     rendered = render_rows(screen)[0]
-    assert b"TRT-28431" in rendered
+    assert b"APP-12345" in rendered
     assert b"\033]8;;" + target + b"\033\\" in rendered
     assert screen.buffer[0][0].hyperlink == target.decode()
     assert screen.buffer[0][8].hyperlink == target.decode()
@@ -2885,7 +2904,7 @@ def test_codex_local_history_strips_wrapped_pinned_prompt_without_dropping_real_
         width = 64
         user_message = (
             "Check https://example.test/very/long/deployment/path/"
-            "streaming_visual_gen_option_name_without_spaces please"
+            "streaming_report_csv_option_name_without_spaces please"
         )
         pinned_row = (
             "[1;2;48;5;8m› [0;48;5;8m"
@@ -2893,14 +2912,14 @@ def test_codex_local_history_strips_wrapped_pinned_prompt_without_dropping_real_
         )
     else:
         user_message = (
-            "我看完了，我觉得你基于igor的思路细化的最终方案看起来不错，"
-            "不过虽然我认为cli层面目前最好有独立的--visual_gen_streaming和原路线分开，"
-            "不过类层面统一保持入口。"
+            "请帮检查，确认所有表格demo的标题和内容可以在窄屏正常显示，"
+            "另外请检查一下cli是否接受新的选项名：--report_csv_streaming来导出新表格，"
+            "输出时请保留所有的列名。"
         )
         pinned_row = (
             "[1;2;48;5;8m› [0;48;5;8m"
-            "我看完了，我觉得你基于igor的思路细化的最终方案看起来不错，"
-            "不过虽然我认为cli层面目前最好有独立的--visual_…[0m"
+            "请帮检查，确认所有表格demo的标题和内容可以在窄屏正常显示，"
+            "另外请检查一下cli是否接受新的选项名：--report_…[0m"
         )
     answer = [f"Distinct comparison measurement from run {i:03d}." for i in range(120)]
     newest = ["The final comparison uses the same input.", "Both runs report a stable result."]
@@ -2908,10 +2927,10 @@ def test_codex_local_history_strips_wrapped_pinned_prompt_without_dropping_real_
     if case == "actual_repeat":
         messages += [("UserMessage", user_message), ("AgentMessage", "\n".join(newest))]
         first_wrapped = (
-            "› 我看完了，我觉得你基于igor的思路细化的最终方案看起来不错，"
-            "不过虽然我认为cli层面目前最好有独立的"
+            "› 请帮检查，确认所有表格demo的标题和内容可以在窄屏正常显示，"
+            "另外请检查一下cli是否接受新的选项名："
         )
-        second_wrapped = "  --visual_gen_streaming和原路线分开，不过类层面统一保持入口。"
+        second_wrapped = "  --report_csv_streaming来导出新表格，输出时请保留所有的列名。"
         body = [first_wrapped, second_wrapped, "", f"• {newest[0]}", f"  {newest[1]}"]
         screen = "\n".join([*body, "", "› ", ""])
     elif case == "single_anchor":
@@ -2983,7 +3002,7 @@ def test_codex_local_history_strips_wrapped_pinned_prompt_without_dropping_real_
     prompt_rows = [row for row in visible if row.startswith("› ") and row != "›"]
     if case == "actual_repeat":
         assert len(prompt_rows) == 2
-        assert visible[visible.index(answer[-1]) + 1].startswith("› 我看完了")
+        assert visible[visible.index(answer[-1]) + 1].startswith("› 请帮检查")
     elif case.startswith("unaligned_") and case != "unaligned_tools":
         assert len(prompt_rows) == (3 if case == "unaligned_cross_turn_anchors" else 2)
         assert prompt_rows[-1].endswith("…")
@@ -3004,11 +3023,11 @@ def test_codex_local_history_strips_wrapped_pinned_prompt_without_dropping_real_
 
 def test_codex_pinned_prompt_matches_rejects_short_literal_ellipsis_prefix():
     server = fast_display_server
-    label = "我看完了，我觉得你基于igor的思路细化的最终方案看起来不错，请继续。"
-    assert not server._codex_pinned_prompt_matches("› 我看完了…", label, 108)
-    assert server._codex_pinned_prompt_matches("› 我看完了…", "我看完了…", 108)
+    label = "请帮检查，确认所有表格demo的标题和内容可以在窄屏正常显示，请继续。"
+    assert not server._codex_pinned_prompt_matches("› 请帮检查…", label, 108)
+    assert server._codex_pinned_prompt_matches("› 请帮检查…", "请帮检查…", 108)
     assert not server._codex_pinned_prompt_matches(
-        "› 我看完了…", "我看完了…", 108, clipped_only=True,
+        "› 请帮检查…", "请帮检查…", 108, clipped_only=True,
     )
 
 
@@ -3023,12 +3042,12 @@ def test_codex_local_history_deduplicates_bullet_style_mismatch_at_seam(
     answer = (
         "Summary header line before the list.\n\n"
         "2. New subclasses:\n"
-        "- `tensorrt_llm/visual_gen/streaming.py` (+232)\n"
-        "  - `StreamingVisualGen(VisualGen)`: public streaming entrypoint exposing open_session() /\n"
-        "    open_session_async() with StreamingDiffusionRemoteClient.\n"
-        "  - `_StreamingVisualGenResult`: wraps worker busy error as EngineBusy.\n"
-        "- `tensorrt_llm/visual_gen/streaming_args.py` (+70)\n"
-        "  - `StreamingVisualGenArgs`: adds session_config."
+        "- `notebook_app/report_csv/streaming.py` (+232)\n"
+        "  - `StreamingReportCsv(ReportCsv)`: public streaming entrypoint exposing open_session() /\n"
+        "    open_session_async() with StreamingDocumentExportClient.\n"
+        "  - `_StreamingReportCsvResult`: wraps worker busy error as EngineBusy.\n"
+        "- `notebook_app/report_csv/streaming_args.py` (+70)\n"
+        "  - `StreamingReportCsvArgs`: adds session_config."
     )
     records = [
         {"type": "session_meta", "payload": {"cwd": "/w", "cli_version": "0.162.1"}},
@@ -3045,12 +3064,12 @@ def test_codex_local_history_deduplicates_bullet_style_mismatch_at_seam(
 
     screen = "\n".join([
         "› Summarize the PR changes",
-        "  • tensorrt_llm/visual_gen/streaming.py (+232)",
-        "      • StreamingVisualGen(VisualGen): public streaming entrypoint exposing open_session() /",
-        "        open_session_async() with StreamingDiffusionRemoteClient.",
-        "      • _StreamingVisualGenResult: wraps worker busy error as EngineBusy.",
-        "  • tensorrt_llm/visual_gen/streaming_args.py (+70)",
-        "      • StreamingVisualGenArgs: adds session_config.",
+        "  • notebook_app/report_csv/streaming.py (+232)",
+        "      • StreamingReportCsv(ReportCsv): public streaming entrypoint exposing open_session() /",
+        "        open_session_async() with StreamingDocumentExportClient.",
+        "      • _StreamingReportCsvResult: wraps worker busy error as EngineBusy.",
+        "  • notebook_app/report_csv/streaming_args.py (+70)",
+        "      • StreamingReportCsvArgs: adds session_config.",
         "",
         "› ",
     ])
@@ -3066,10 +3085,10 @@ def test_codex_local_history_deduplicates_bullet_style_mismatch_at_seam(
     deep = server._capture_pane_history(pyte, pane, 2, 400)
     assert deep is not None
     visible = [server._OVERLAP_STYLE_RE.sub(b"", row).decode().strip() for row in deep.lines]
-    assert sum("tensorrt_llm/visual_gen/streaming.py" in row for row in visible) == 1
-    assert sum("StreamingVisualGen(VisualGen)" in row for row in visible) == 1
+    assert sum("notebook_app/report_csv/streaming.py" in row for row in visible) == 1
+    assert sum("StreamingReportCsv(ReportCsv)" in row for row in visible) == 1
     # Flags and negative numbers must not be normalized as bullets.
-    assert server._overlap_text(b"  --visual_gen_streaming") == "--visual_gen_streaming"
+    assert server._overlap_text(b"  --report_csv_streaming") == "--report_csv_streaming"
     assert server._overlap_text(b"  -12.5%") == "-12.5%"
     assert server._overlap_text(b"  - item") == server._overlap_text("  • item".encode())
 
@@ -3420,14 +3439,14 @@ def test_codex_local_history_does_not_swallow_lines_below_short_turn_pinned_prom
         f"Earlier historical analysis paragraph number {i:03d} with unique details."
         for i in range(180)
     )
-    prompt_text = "那听起来这三点都暂停了？还有别的可以借鉴的点吗？"
+    prompt_text = "这些工具都可以导出报表吗？请举出三个具体的例子。"
     reply = (
-        "3.3 先等 E2E case，3.1 暂不单独做。\n\n"
-        "从 slides 里还有三点可以借鉴：\n\n"
-        "1. 把内存优化换算成实际可用的配置。AgentX 第 9 页把省下的内存对应到更大 batch。\n"
-        "   VisualGen 也可以这么报：VAE 优化省了 4 GB 后能否关掉 CPU offload，或者多跑一档分辨率。\n\n"
-        "2. 把同样的工作做得更快和改变生成配方后更快分别报告。Speculative decoding 的 acceptance length 会改变计算量。\n\n"
-        "3. 给同一个 workload 保留两种有明确用途的 recipe，分别面向吞吐与低延迟场景。"
+        "3.3 支持 CSV 导出，3.1 只支持打印。\n\n"
+        "从手册中可以找到三个例子：\n\n"
+        "1. 将年度统计结果导出为电子表格。在示例的第 9 页可以看到完整的表格和图例。\n"
+        "   ReportCsv 还可以合并单元格：在导出 CSV 前选择日期范围，或勾选一组需要对比的分类。\n\n"
+        "2. 选择多个季度的报表并汇总为年度报表。Summary reports 中的 total count 可以按地区分别显示。\n\n"
+        "3. 给同一个 dashboard 保存两种不同的 layout，分别用于打印和浏览器内预览。"
     )
     records = [
         {"type": "session_meta", "payload": {"cwd": "/w", "cli_version": "0.166.0"}},
@@ -3450,11 +3469,11 @@ def test_codex_local_history_does_not_swallow_lines_below_short_turn_pinned_prom
 
     screen = "\n".join([
         f"\033[1;2;48;5;8m› \033[0;48;5;8m{prompt_text}\033[0m",
-        "   VisualGen 也可以这么报：VAE 优化省了 4 GB 后能否关掉 CPU offload，或者多跑一档分辨率。",
+        "   ReportCsv 还可以合并单元格：在导出 CSV 前选择日期范围，或勾选一组需要对比的分类。",
         "",
-        "  2. 把同样的工作做得更快和改变生成配方后更快分别报告。Speculative decoding 的 acceptance length 会改变计算量。",
+        "  2. 选择多个季度的报表并汇总为年度报表。Summary reports 中的 total count 可以按地区分别显示。",
         "",
-        "  3. 给同一个 workload 保留两种有明确用途的 recipe，分别面向吞吐与低延迟场景。",
+        "  3. 给同一个 dashboard 保存两种不同的 layout，分别用于打印和浏览器内预览。",
         "",
         "› ",
     ])
@@ -3468,8 +3487,8 @@ def test_codex_local_history_does_not_swallow_lines_below_short_turn_pinned_prom
     deep = server._capture_pane_history(pyte, pane, 2, 400)
     assert deep is not None
     visible = [server._OVERLAP_STYLE_RE.sub(b"", row).decode().strip() for row in deep.lines]
-    assert any("1. 把内存优化换算成实际可用的配置" in row for row in visible)
-    assert any("从 slides 里还有三点可以借鉴" in row for row in visible)
+    assert any("1. 将年度统计结果导出为电子表格" in row for row in visible)
+    assert any("从手册中可以找到三个例子" in row for row in visible)
     assert sum(row == f"› {prompt_text}" for row in visible) == 1
 
 
@@ -3481,24 +3500,24 @@ def test_codex_local_history_walks_back_across_vertical_table_card_at_live_table
     path = tmp_path / f"rollout-2026-12-11T02-01-00-{session_id}.jsonl"
     width = 108
     reply = (
-        "可以现在开始。SeaCache 的通用 H3 接入建议基于最新 main。\n\n"
-        "| 谁的工作 | 截至 12 月 11 日的状态 |\n"
+        "示例报表已就绪。请在 Notebook 中查看本周的编辑记录。\n\n"
+        "| 示例作者 | 截至 01 月 01 日的进度 |\n"
         "| --- | --- |\n"
-        "| Yiyun | H3 已正式迁到 Modeling V2，SM100 的通用融合也已合入。专门的 SM100 FP8 融合还是 draft，"
-        "Attention runtime 也在继续重构。这些改动有交叉，但 SeaCache 可以接在更外层的 DiT block stack。"
-        " [V2 #23013](https://github.com/NVIDIA/TensorRT-LLM/pull/23013) · "
-        "[通用融合 #23284](https://github.com/NVIDIA/TensorRT-LLM/pull/23284) · "
-        "[FP8 #23571](https://github.com/NVIDIA/TensorRT-LLM/pull/23571) · "
-        "[Runtime #23713](https://github.com/NVIDIA/TensorRT-LLM/pull/23713) |\n"
-        "| Kanghwan | 预量化 FP8/NVFP4 checkpoint loader 已合入。Rubin 优化配方的 #23652 仍是 draft，"
-        "目前和 main 有冲突。PR 记录了单卡 B200 测试，SM107 和多卡测试仍待完成。 |\n\n"
-        "接入可以分两步做。\n\n"
-        "1. 在 main 上做单卡 EarlyTop8 原型。复用现有 SeaCacheController 并在共享 DiT stack 边界复用 residual。"
+        "| Alice | UI 已正式迁到 Notebook V2，图表的通用配色也已更新。单独的打印版 PDF 排版还是 draft，"
+        "Dashboard preview 也在继续调整。这些改动有交叉，但图例可以放在更外层的 page layout grid。"
+        " [V2 #12345](https://example.org/group/Notebook-App/pull/12345) · "
+        "[通用配色 #12346](https://example.org/group/Notebook-App/pull/12346) · "
+        "[PDF #12347](https://example.org/group/Notebook-App/pull/12347) · "
+        "[Preview #12348](https://example.org/group/Notebook-App/pull/12348) |\n"
+        "| Brooklyn | 本地的 CSV/JSON document loader 已合入。打印预览的示例页面 #12349 仍是 draft，"
+        "目前和 main 有冲突。PR 记录了竖版页面测试，横版和双面打印测试仍待完成。 |\n\n"
+        "示例可以分两步查看。\n\n"
+        "1. 在主页上打开 Notebook 示例。先查看目录中的页面布局，再从共享的工具栏中选择打印预览。"
     )
     records = [
         {"type": "session_meta", "payload": {"cwd": "/w", "cli_version": "0.167.0"}},
         {"type": "event_msg", "payload": {"type": "item_completed", "item": {
-            "type": "UserMessage", "content": [{"type": "text", "text": "Need to wait for V2 PRs?"}],
+            "type": "UserMessage", "content": [{"type": "text", "text": "Show the weekly summary."}],
         }}},
         {"type": "event_msg", "payload": {"type": "item_completed", "item": {
             "type": "AgentMessage", "content": [{"type": "Text", "text": reply}],
@@ -3509,21 +3528,21 @@ def test_codex_local_history_walks_back_across_vertical_table_card_at_live_table
     assert locator is not None
 
     screen = "\n".join([
-        "\033[1;2;48;5;238m› \033[0;48;5;238mNeed to wait for V2 PRs?\033[0m",
-        "   谁的工作    截至 12 月 11 日的状态",
+        "\033[1;2;48;5;238m› \033[0;48;5;238mShow the weekly summary.\033[0m",
+        "   示例作者    截至 01 月 01 日的进度",
         "  ━━━━━━━━━━  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━",
-        "   Yiyun       H3 已正式迁到 Modeling V2，SM100 的通用融合也已合入。专门的 SM100 FP8 融合还是 draft，",
-        "               Attention runtime 也在继续重构。这些改动有交叉，但 SeaCache 可以接在更外层的 DiT block",
-        "               stack。 V2 #23013 (https://github.com/NVIDIA/TensorRT-LLM/pull/23013) · 通用融合 #23284",
-        "               (https://github.com/NVIDIA/TensorRT-LLM/pull/23284) · FP8 #23571 (https://github.com/NVIDIA/",
-        "               TensorRT-LLM/pull/23571) · Runtime #23713 (https://github.com/NVIDIA/TensorRT-LLM/pull/23713)",
+        "   Alice       UI 已正式迁到 Notebook V2，图表的通用配色也已更新。单独的打印版 PDF 排版还是 draft，",
+        "               Dashboard preview 也在继续调整。这些改动有交叉，但图例可以放在更外层的 page layout",
+        "               grid。 V2 #12345 (https://example.org/group/Notebook-App/pull/12345) · 通用配色 #12346",
+        "               (https://example.org/group/Notebook-App/pull/12346) · PDF #12347 (https://example.org/group/",
+        "               Notebook-App/pull/12347) · Preview #12348 (https://example.org/group/Notebook-App/pull/12348)",
         "  ──────────  ──────────────────────────────────────────────────────────────────────",
-        "   Kanghwan    预量化 FP8/NVFP4 checkpoint loader 已合入。Rubin 优化配方的 #23652 仍是 draft，",
-        "               目前和 main 有冲突。PR 记录了单卡 B200 测试，SM107 和多卡测试仍待完成。",
+        "   Brooklyn    本地的 CSV/JSON document loader 已合入。打印预览的示例页面 #12349 仍是 draft，",
+        "               目前和 main 有冲突。PR 记录了竖版页面测试，横版和双面打印测试仍待完成。",
         "",
-        "  接入可以分两步做。",
+        "  示例可以分两步查看。",
         "",
-        "  1. 在 main 上做单卡 EarlyTop8 原型。复用现有 SeaCacheController 并在共享 DiT stack 边界复用 residual。",
+        "  1. 在主页上打开 Notebook 示例。先查看目录中的页面布局，再从共享的工具栏中选择打印预览。",
         "",
         "› ",
     ])
@@ -3537,10 +3556,10 @@ def test_codex_local_history_walks_back_across_vertical_table_card_at_live_table
     deep = server._capture_pane_history(pyte, pane, 2, 400)
     assert deep is not None
     visible = [server._OVERLAP_STYLE_RE.sub(b"", row).decode().strip() for row in deep.lines]
-    assert not any(row.startswith("谁的工作:") for row in visible)
-    assert not any(row.startswith("截至 12 月 11 日的状态:") for row in visible)
-    assert sum("SeaCache 可以接在更外层的 DiT block" in row for row in visible) == 1
-    assert any("可以现在开始。SeaCache 的通用 H3 接入建议基于最新 main。" in row for row in visible)
+    assert not any(row.startswith("示例作者:") for row in visible)
+    assert not any(row.startswith("截至 01 月 01 日的进度:") for row in visible)
+    assert sum("图例可以放在更外层的 page layout" in row for row in visible) == 1
+    assert any("示例报表已就绪。请在 Notebook 中查看本周的编辑记录。" in row for row in visible)
 
 
 def test_codex_local_history_stitches_wide_table_records_after_small_grid(monkeypatch, tmp_path):

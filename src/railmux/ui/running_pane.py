@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 import urwid
 
@@ -14,14 +15,11 @@ from railmux.ui._widgets import (
     remember_focus,
     restore_focus,
 )
-# Reuse the status-dot glyphs and the focus/selected attribute maps so the
-# coloured • blends into highlighted rows the same way it does in the Sessions
-# pane (extra keys like "dim" are harmless here).
 from railmux.ui.sessions_pane import (
+    STATUS_GLYPHS,
     _ATTENTION_MARK,
     _FOCUS_REMAP,
     _SELECTED_MAP,
-    _STATUS_DOTS,
 )
 
 
@@ -29,7 +27,7 @@ from railmux.ui.sessions_pane import (
 class RunningEntry:
     tmux_name: str  # detached tmux session name (cc-<id>)
     label: str      # display label, e.g. "ger-lang/Refactor X" or "claude-chat/(new)"
-    status: str = "idle"  # "idle" | "busy" | "blocked"
+    status: str = "idle"  # "idle" | "busy" | "blocked" | "done"
     attention: AttentionState | None = None
     project_label: str = ""
     provider_label: str = "Agent"
@@ -38,6 +36,11 @@ class RunningEntry:
     identity_token: str | None = None
     legacy: bool = False
     lease_warning: str | None = None
+    project_path: Path | None = None
+
+    @staticmethod
+    def provider_prefix(provider_label: str) -> str:
+        return f"[{provider_label}]".ljust(8) + " "
 
 
 class _RunningRow(ClickableRow):
@@ -45,22 +48,29 @@ class _RunningRow(ClickableRow):
                  is_selected: bool = False,
                  on_click: "Callable[[], None] | None" = None,
                  on_double_click: "Callable[[], None] | None" = None,
-                 on_right_click: "Callable[[], None] | None" = None) -> None:
+                 on_right_click: "Callable[[], None] | None" = None,
+                 *, shared_project: str = "", align_attention: bool = False) -> None:
         self.entry = entry
-        dot = _STATUS_DOTS.get(entry.status, ("dim", "◦"))
-        markup: list = [dot, " "]
+        marker = STATUS_GLYPHS.get(entry.status, ("dim", "◦"))
+        markup: list = [marker, " "]
         if entry.attention is not None:
             markup.extend([_ATTENTION_MARK, " "])
-        markup.append(entry.label)
+        elif align_attention:
+            markup.append("  ")
+        if shared_project:
+            # Keep the original label for filtering, actions and status messages.
+            prefix = entry.provider_prefix(entry.provider_label)
+            title = entry.label.removeprefix(prefix).removeprefix(f"{shared_project}/")
+            markup.extend([prefix, title])
+        else:
+            markup.append(entry.label)
         if entry.legacy:
             markup.extend([("legacy", "  legacy · restart recommended")])
         if entry.lease_warning:
             markup.extend([("status_blocked", "  ⚠ "),
                            ("legacy", entry.lease_warning)])
-        text = urwid.Text(markup, wrap="clip")
-        # Use the dict map when selected so the coloured dot picks up the
-        # selected background (a bare "selected" string would leave the dot's
-        # own attribute — and thus its background — untouched).
+        text = urwid.Text(markup, wrap="ellipsis")
+        # Map the status colour onto the selected background, too.
         row_attr = _SELECTED_MAP if is_selected else "live"
         super().__init__(urwid.AttrMap(text, row_attr, focus_map=_FOCUS_REMAP),
                          on_click, on_double_click, on_right_click,
@@ -87,6 +97,7 @@ class RunningSessionsPane(ScrollableSidebarPane, urwid.WidgetWrap):
         self._all_agents = False
         self._boxed = boxed
         self._section_title = "Running"
+        self._visible_count = 0
         self._entries: list[RunningEntry] = []
         self._filter = ""
         self._pre_filter_focus: str | None = None
@@ -114,13 +125,14 @@ class RunningSessionsPane(ScrollableSidebarPane, urwid.WidgetWrap):
 
     @property
     def section_title(self) -> str:
+        count = f" ({self.section_count})" if self._entries or self._filter else ""
         suffix = " [filtered]" if self._filter else ""
-        return self._section_title + suffix
+        return self._section_title + count + suffix
 
     @property
     def sidebar_title(self) -> str:
-        """Stable unified-sidebar title with a separate scope and count."""
-        return "Running [filtered]" if self._filter else "Running"
+        """Unified-sidebar title with a separate scope and count."""
+        return self._section_title + (" [filtered]" if self._filter else "")
 
     @property
     def sidebar_scope(self) -> str:
@@ -131,12 +143,7 @@ class RunningSessionsPane(ScrollableSidebarPane, urwid.WidgetWrap):
         total = len(self._entries)
         if not self._filter:
             return str(total)
-        return f"{len(self._visible_entries())}/{total}"
-
-    def _set_section_title(self, title: str) -> None:
-        self._section_title = title
-        if self._linebox is not None:
-            self._linebox.set_title(self.section_title)
+        return f"{self._visible_count}/{total}"
 
     def set_active(self, tmux_name: str | None) -> None:
         """Persistently highlight the session attached in the right pane."""
@@ -241,6 +248,17 @@ class RunningSessionsPane(ScrollableSidebarPane, urwid.WidgetWrap):
         prior = self._remember_focus()
         self._entries = list(entries)
         visible = self._visible_entries()
+        self._visible_count = len(visible)
+        shared_project = ""
+        if self._all_agents and visible:
+            # Equal basenames in different directories are not a shared project.
+            first = visible[0]
+            if all(e.project_path == first.project_path and e.project_label == first.project_label
+                   for e in visible):
+                shared_project = first.project_label
+        self._section_title = f"Running {shared_project}" if shared_project else "Running"
+        if self._linebox is not None:
+            self._linebox.set_title(self.section_title)
         if not visible:
             scope = "agent" if self._all_agents else self._provider_label
             if self._filter:
@@ -248,16 +266,16 @@ class RunningSessionsPane(ScrollableSidebarPane, urwid.WidgetWrap):
                     f"  (no matching {scope} sessions — "
                     "press / to edit, Ctrl-U to clear)"
                 )
-                title = f"Running (0/{len(entries)})"
             else:
                 text = f"  (no running {scope} sessions)"
-                title = "Running"
             self._walker[:] = [urwid.Text(("dim", text), align="left")]
-            self._set_section_title(title)
             return
+        align_attention = self._all_agents and any(e.attention is not None for e in visible)
         self._walker[:] = [
             _RunningRow(
                 e,
+                shared_project=shared_project,
+                align_attention=align_attention,
                 is_selected=(e.tmux_name
                              == (self._selected_tmux_name or self._active_tmux_name)),
                 on_click=lambda e=e: self._on_select(
@@ -268,10 +286,6 @@ class RunningSessionsPane(ScrollableSidebarPane, urwid.WidgetWrap):
             )
             for e in visible
         ]
-        count = (
-            f"{len(visible)}/{len(entries)}" if self._filter else str(len(entries))
-        )
-        self._set_section_title(f"Running ({count})")
         self._restore_focus(prior)
 
     @staticmethod

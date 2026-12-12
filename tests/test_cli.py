@@ -263,7 +263,7 @@ def test_root_help_is_public_command_summary_only(help_flag, capsys):
 
     assert stopped.value.code == 0
     help_text = capsys.readouterr().out
-    assert "railmux ssh HOST" in help_text
+    assert "railmux ssh [HOST]" in help_text
     assert "railmux config" in help_text
     assert "railmux doctor" in help_text
     assert "railmux COMMAND --help" in help_text

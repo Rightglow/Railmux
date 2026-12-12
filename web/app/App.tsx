@@ -569,12 +569,14 @@ export default function Home() {
                 pane-bounded and local.
               </p>
               <p className="ssh-history-note">
-                Press <kbd>o</kbd> to choose Local or Native
+                Press <kbd>o</kbd> to compare SSH client, helper and workspace
+                versions, or choose Local or Native
                 scrolling for each agent. This policy belongs to the agent
                 host. Set the size of the Local cache from the machine running
                 <code> railmux ssh</code> with <code>railmux config</code>.
               </p>
-              <CopyCommand command="railmux ssh your-server" />
+              <p>Choose a recent host or type an SSH alias. Add a host to skip the picker.</p>
+              <CopyCommand command="railmux ssh" />
             </div>
             <div className="ssh-visual" aria-hidden="true">
               <div className="ssh-node ssh-node-remote">

@@ -302,6 +302,51 @@ def _hint_rows(bar: HintBar, width: int) -> list[str]:
     return [t.decode() for t in canvas.text]
 
 
+def test_long_running_title_never_displaces_shortcuts(app):
+    from railmux.ui.running_pane import RunningEntry
+
+    title = "排查会话切换时的终端标题显示问题以及后台刷新后的焦点恢复"
+    entries = [RunningEntry("a", title), RunningEntry("b", "short")]
+    pane, bar = app._running_pane, app._hint_bar
+    pane.set_running(entries)
+    bar.set_context(keymap.CTX_RUNNING)
+
+    def page():
+        rows = _hint_rows(bar, 20)
+        assert len(rows) == 2 and all(_cols(row) <= 20 for row in rows)
+        return "".join(row.rstrip() for row in rows)
+
+    assert page().startswith("↵ open · a agents")
+    bar._on_page_tick(None, None)
+    second = page()
+    pane.set_active("b")
+    assert page() == second
+    pane._walker.set_focus(1)
+    assert page() == second
+    bar.set_context(keymap.CTX_PROJECTS)
+    assert page().startswith("n new · / filter")
+
+
+def test_session_hints_follow_live_selection_and_keep_all_actions(app, tmp_path):
+    from railmux.models import Project, SessionMeta
+
+    project = Project(tmp_path, "p", tmp_path, 2, 0)
+    sessions = [
+        SessionMeta(project=project, session_id=name, jsonl_path=tmp_path / name,
+                    title=name, message_count=1, token_total=1, last_mtime=1, size_bytes=1)
+        for name in ("saved", "live")
+    ]
+    pane, bar = app._sessions_pane, app._hint_bar
+    pane.set_sessions(project, sessions, running_ids={"live"})
+    bar.set_context(keymap.CTX_SESSIONS)
+    saved = _hint_rows(bar, 200)[0].strip()
+    pane._walker.set_focus(1)
+    live = _hint_rows(bar, 200)[0].strip()
+    assert saved.startswith("↵ open · n new · r rename")
+    assert live.startswith("↵ open · ␣ preview · i info")
+    assert sorted(saved.split(" · ")) == sorted(live.split(" · "))
+
+
 # ── idle tip focus guard (regression for CJK IME flicker) ─────────────────
 
 def test_idle_tip_skips_tmux_repaint_while_agent_pane_focused(app, clock, shown):

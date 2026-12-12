@@ -2434,7 +2434,7 @@ def test_local_history_route_at_maps_1_based_sgr_event():
 
 
 def test_devin_click_cursor_input_end_to_end_with_selection_source():
-    from railmux.fast_display_client import AppliedScreen, _devin_click_cursor_input
+    from railmux.fast_display_client import AppliedScreen, _prompt_click
     from railmux.fast_display_input import LocalTextSelection
     from railmux.fast_display_protocol import TerminalMode
 
@@ -2469,10 +2469,74 @@ def test_devin_click_cursor_input_end_to_end_with_selection_source():
     release_source = history.selection_source(release, screen.rows, focused_pane_id="%9")
     release_action = selection.pointer_event(release, release_source)
     assert release_action.handled is True
-    keys = _devin_click_cursor_input(
+    keys = _prompt_click(
         release, release_action, release_source, screen, history, "%9",
     )
     assert keys == b"\x1b[D" * 5
+
+
+def _cursor_click(text="hello 世界 world", *, caret=14, click=5, footer="  /work",
+                  focus="%9", mouse=False, drag=False, visible=False,
+                  model="  Model · 12%                 Ask", trailing=""):
+    from railmux.fast_display_input import LocalTextSelection
+
+    # The real Cursor CLI hides the terminal cursor below the editor and
+    # draws an inverse character (an inverse blank at the end of the line).
+    line = ("  → " + text[:caret] + "\x1b[0;7;39;48;5;7m" + (text[caret:caret + 1] or " ")
+            + "\x1b[0;39;48;5;7m" + text[caret + 1:])
+    rows = ("", line, "", "", model, footer, trailing)
+    route = HistorySnapshot(1, "%9", 10, 2, 40, len(rows), (b"",) * len(rows),
+                            mouse_forwardable=mouse, route_generation=8)
+    view = LocalHistoryView()
+    view.visible_routes = (route,)
+    screen = AppliedScreen(50, 9, 10, 8, visible, TerminalMode.NONE,
+                           (b"", b"") + tuple(b" " * 10 + row.encode() for row in rows), (), False)
+    selection = LocalTextSelection()
+    press = SgrMouseEvent(b"", 0, 15 + click, 4, True)
+    source = view.selection_source(press, screen.rows, focused_pane_id=focus)
+    selection.pointer_event(press, source)
+    if drag:
+        selection.pointer_event(replace(press, button=32, x=press.x + 1), source)
+    release = replace(press, pressed=False)
+    action = selection.pointer_event(release, source)
+    return fast_display_client._prompt_click(release, action, source, screen, view, focus), screen, view
+
+
+def test_cursor_click_paces_arrows_counts_wide_characters_and_stops_on_route_change():
+    move, screen, view = _cursor_click()
+    assert isinstance(move, fast_display_client._CursorMove)
+    start = move.due
+    for step in range(8):
+        assert move.step(screen, view, start + step * 0.02) == b"\x1b[D"
+    assert move.step(screen, view, start + 0.2) is None  # slow display, no extra queue
+    _, refreshed, _ = _cursor_click(caret=6)
+    assert move.step(refreshed, view, start + 0.3) == b"\x1b[D"
+    assert move.step(refreshed, view, start + 0.4) == b""
+    move, screen, view = _cursor_click(caret=5, click=11)
+    assert move.prompt.target == 9
+    assert move.step(screen, view, move.due) == b"\x1b[C"
+    view.visible_routes = (replace(view.visible_routes[0], route_generation=9),)
+    assert move.step(screen, view, move.due) == b""
+
+
+def test_cursor_click_cancels_on_changed_draft_focus_or_expiry():
+    move, screen, view = _cursor_click(click=7)  # second column of 世
+    assert move.prompt.target == 6
+    _, edited, _ = _cursor_click(text="other 世界 world")
+    assert move.step(edited, view, move.due) == b""
+    assert move.step(replace(screen, cursor_x=2), view, move.due) == b""
+    assert move.step(screen, view, move.expires) == b""
+
+
+@pytest.mark.parametrize("options", [
+    {"text": "Add a follow-up", "caret": 0}, {"text": "[Image #1]", "caret": 3},
+    {"visible": True}, {"footer": "  unrelated output"}, {"focus": "%8"},
+    {"model": "  unrelated output"}, {"trailing": "  more output"},
+    {"mouse": True}, {"drag": True}, {"text": "https://example.org", "caret": 19},
+])
+def test_cursor_click_leaves_other_pointer_owners_alone(options):
+    move, _, _ = _cursor_click(**options)
+    assert move == b""
 
 
 def test_codex_history_pins_the_prompt_for_the_visible_turn_without_shifting_links():

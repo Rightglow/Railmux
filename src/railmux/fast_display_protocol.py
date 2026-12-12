@@ -1,7 +1,8 @@
-"""Private v18 framing for the coalesced full-window SSH display."""
+"""Private framing for the coalesced full-window SSH display."""
 
 from __future__ import annotations
 
+import re
 import struct
 import zlib
 from dataclasses import dataclass
@@ -15,6 +16,8 @@ REMOTE_CONFIG_PROTOCOL = 1
 LENGTH_BYTES = 4
 REMOTE_HELLO_PREFIX = b"RAILMUX-REMOTE/1 "
 REMOTE_START = b"RAILMUX-START/1\n"
+VERSIONED_START = b"RAILMUX-START/2 "
+VERSION_LABEL = re.compile(r"[0-9][a-zA-Z0-9.+_-]{0,63}")
 REMOTE_ATTACH_ACCEPTED = b"RAILMUX-ATTACH/1 ACCEPTED\n"
 REMOTE_ATTACH_BUSY = b"RAILMUX-ATTACH/1 BUSY\n"
 MAX_WIRE_BYTES = 16 * 1024 * 1024

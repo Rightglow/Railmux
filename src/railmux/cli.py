@@ -584,14 +584,14 @@ def main(argv: list[str] | None = None) -> int:
         prog="railmux",
         usage=(
             "railmux [OPTIONS]\n"
-            "       railmux ssh HOST [OPTIONS]\n"
+            "       railmux ssh [HOST] [OPTIONS]\n"
             "       railmux config [--remote HOST] [OPTIONS]\n"
             "       railmux doctor [--remote HOST] [OPTIONS]"
         ),
         description="Terminal workspace for Claude Code, Codex, and Devin sessions",
         epilog=(
             "Commands:\n"
-            "  railmux ssh HOST       responsive remote workspace\n"
+            "  railmux ssh [HOST]     choose a host or connect directly\n"
             "  railmux config         edit local settings\n"
             "  railmux config --remote HOST\n"
             "                         edit settings on an SSH destination\n"

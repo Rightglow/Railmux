@@ -7,8 +7,11 @@ from pathlib import Path
 
 import urwid
 
+from railmux import __version__
 from railmux.models import AttentionState, Project, SessionMeta
+from railmux.ssh_connections import Connection
 from railmux.ui._widgets import ClickableRow
+from railmux.ui.sessions_pane import STATUS_GLYPHS
 
 
 _READING_MODAL_HORIZONTAL_PADDING = 1
@@ -496,13 +499,13 @@ class HelpModal(urwid.WidgetWrap):
 
     @staticmethod
     def _legend_rows() -> list:
-        """Colour legend with palette markup so dots render in status colours."""
+        """Use the same shapes and colours as both sidebar lists."""
         return [
             urwid.Text([
-                ("status_idle", "•"), " idle · ",
-                ("status_busy", "•"), " busy · ",
-                ("status_done", "•"), " done (unread) · ",
-                ("status_blocked", "•"), " blocked",
+                STATUS_GLYPHS["idle"], " idle · ",
+                STATUS_GLYPHS["busy"], " busy · ",
+                STATUS_GLYPHS["done"], " done (unread) · ",
+                STATUS_GLYPHS["blocked"], " blocked",
             ]),
             urwid.Text("★ = starred (pinned to top of session list)"),
         ]
@@ -963,6 +966,7 @@ class OptionsModal(urwid.WidgetWrap):
         self,
         *,
         agent_label: str,
+        connections: Sequence[Connection] = (),
         mode_choices: Callable[[], list[tuple[str, Callable[[], None] | None]]],
         layout_policy: str,
         yolo_policy: str,
@@ -1038,8 +1042,13 @@ class OptionsModal(urwid.WidgetWrap):
         self._option_rows: dict[str, list[_OptionRow]] = {}
         self._history_links: dict[str, urwid.Button] = {}
         self._model_links: dict[str, urwid.Button] = {}
+        label = f"SSH · {len(connections)} connected" if connections else "SSH & versions"
+        ssh_link = _SubmenuButton(f"{label} · {__version__}", partial(self._open_connections, connections))
         mode_link = _SubmenuButton(f"Agent mode · {agent_label}", self._open_mode_page)
-        rows: list[urwid.Widget] = [urwid.AttrMap(mode_link, "body", "focus")]
+        rows: list[urwid.Widget] = [
+            urwid.AttrMap(ssh_link, "body", "focus"),
+            urwid.AttrMap(mode_link, "body", "focus"),
+        ]
         for group, details in self._HISTORY_DETAILS.items():
             labels = tuple((value, self._HISTORY_LABELS[value]) for value in details)
             self._build_group(group, details, labels=labels)
@@ -1189,6 +1198,7 @@ class OptionsModal(urwid.WidgetWrap):
             ),
         ])
         self._main_list = urwid.ListBox(urwid.SimpleFocusListWalker(rows))
+        self._main_list.focus_position = 1  # Keep Agent mode and downstream navigation unchanged.
         footer = urwid.Text([
             ("modal_key", "↑↓"), " Move  ",
             ("modal_key", "↵"), " Select  ",
@@ -1209,6 +1219,25 @@ class OptionsModal(urwid.WidgetWrap):
     def _history_link_label(self, group: str) -> str:
         policy = self._HISTORY_LABELS[self._policies[group]]
         return f"{self._HISTORY_TITLES[group]} · {policy}"
+
+    def _open_connections(self, connections: Sequence[Connection]) -> None:
+        rows: list[urwid.Widget] = [urwid.Text(f"Workspace     {__version__}")]
+        if not connections:
+            rows.append(urwid.Text(("dim", "No SSH display reported. Older helpers may not report.")))
+        for index, connection in enumerate(connections, 1):
+            rows.extend([
+                urwid.Divider(),
+                urwid.Text(("title", f"SSH {index} · Connected · protocol {connection.protocol}")),
+                urwid.Text(f"Client        {connection.client}"),
+                urwid.Text(f"Remote helper {connection.helper}"),
+            ])
+            if connection.helper != __version__:
+                rows.append(urwid.Text(("status_warn",
+                    "Workspace and helper differ. Soft quit and reconnect to reload the workspace.")))
+            if connection.client != "unknown" and connection.client != connection.helper:
+                rows.append(urwid.Text(("status_warn",
+                    "Different versions share a compatible protocol. Features may differ.")))
+        self._open_page("SSH & versions", rows)
 
     def _open_page(self, title: str, rows: list[urwid.Widget]) -> None:
         self._frame.body = urwid.ListBox(urwid.SimpleFocusListWalker([

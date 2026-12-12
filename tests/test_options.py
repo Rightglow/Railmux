@@ -167,6 +167,43 @@ def _click_option(modal, size: tuple[int, int], label: str) -> None:
     assert modal.mouse_event(size, "mouse press", 1, 5, line, True)
 
 
+def test_options_display_only_live_ssh_versions_and_refresh_on_reopen(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from railmux import __version__, ssh_connections
+
+    app = _app(tmp_path, monkeypatch)
+    app._restart_identity = SimpleNamespace(session_id="$42")
+    metadata = {
+        "@railmux_ssh_10_101": "1.2.3 1.2.4 19",
+        "@railmux_ssh_11_102": f"unknown {__version__} 19",
+        "@railmux_ssh_12_103": "9.9.9 9.9.9 19",  # PID reused
+        "@railmux_ssh_13_104": "malformed! 1.0 19",
+    }
+    clients = ["$42 10 101", "$42 11 102", "$42 12 999", "$42 13 104", "$43 12 103"]
+
+    def query(*args):
+        if args[0] == "list-clients":
+            return clients
+        assert "$42" in args
+        return [metadata[key] for key in args if key in metadata]
+
+    monkeypatch.setattr(ssh_connections, "_tmux", query)
+    size = (46, 24)
+    app._open_options_modal()
+    modal = app._open_full_sidebar_modal.call_args.args[0]
+    _click_option(modal, size, "SSH · 2 connected")
+    text = _option_text(modal, size)
+    assert f"Workspace     {__version__}" in text
+    assert "Client        1.2.3" in text and "Remote helper 1.2.4" in text
+    assert "Client        unknown" in text and "9.9.9" not in text
+    assert "Features may differ" in text and "Soft quit" in text
+    clients.clear()
+    app._open_options_modal()
+    modal = app._open_full_sidebar_modal.call_args.args[0]
+    _click_option(modal, size, "SSH & versions")
+    assert "No SSH display reported" in _option_text(modal, size)
+
+
 def test_history_options_show_on_small_first_screen_and_save_independently(
     tmp_path, monkeypatch,
 ):

@@ -55,6 +55,7 @@ class RemoteHello:
     tmux_configured: bool = False
     config_protocol: int = 0
     platform: str = "posix"
+    versioned_start: bool = False
 
 
 class RemoteStartKind(Enum):
@@ -134,6 +135,7 @@ def parse_remote_hello(line: bytes) -> RemoteHello:
         tmux_configured,
         config_protocol,
         platform,
+        value.get("versioned_start") is True,
     )
 
 

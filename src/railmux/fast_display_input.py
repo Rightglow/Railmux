@@ -870,6 +870,76 @@ def _display_column(text: str, character_index: int) -> int:
     return sum(_display_width(character) for character in text[:character_index])
 
 
+@dataclass(frozen=True)
+class CursorPrompt:
+    text: str
+    position: int
+    target: int
+
+
+def cursor_prompt(source: SelectionSource, event: SgrMouseEvent) -> CursorPrompt | None:
+    """Locate Cursor's software caret, not the hidden terminal output cursor."""
+    route = source.route
+    y = event.y - 1 - route.y
+    x = event.x - 1 - route.x
+    if not (0 <= y < len(source.rows) and 4 <= x < route.width - 1):
+        return None
+    raw = source.rows[y]
+    # terminal_screen._style serializes attributes before colours. Match the
+    # reverse *attribute*, never palette index 7. Reject a selection or chip.
+    if b"\033]8;" in raw:
+        return None
+    carets = []
+    for style in re.finditer(rb"\x1b\[0;7;(?:39|38;)[\d;]*m([^\x1b]*)", raw):
+        before = _SGR_STYLE_RE.sub(b"", raw[:style.start()]).decode("utf-8", "replace")
+        col = sum(_display_width(ch) for ch in before) - source.row_x_offset
+        if 0 <= col < route.width:
+            if len(style[1].decode("utf-8", "replace")) != 1:
+                return None
+            carets.append(col)
+    if len(carets) != 1 or carets[0] < 4:
+        return None
+
+    # Cursor shows up to six input rows between blank padding, followed by
+    # the model/mode strip and working directory. Never match quoted output.
+    start = max(y - 6, 0)
+    cells, _ = _pane_rows(source, start=start, end=y + 10)
+    lines = [_row_text(row).rstrip() for row in cells]
+    local = y - start
+    top = local
+    while top > 0 and lines[top].startswith("    "):
+        top -= 1
+    if not top or lines[top - 1] or not lines[top].startswith("  → "):
+        return None
+    bottom = local
+    while bottom + 1 < len(lines) and lines[bottom + 1].startswith("    "):
+        bottom += 1
+    if bottom + 4 >= len(lines) or any(lines[bottom + 1:bottom + 3]):
+        return None
+    footer = lines[bottom + 3]
+    if (not footer.startswith("  ") or not lines[bottom + 4].startswith("  /")
+            or not (" · " in footer or "  " in footer.strip())
+            or any(lines[bottom + 5:])):
+        return None
+    prompt = "\n".join(lines[top:bottom + 1])
+    if any(token in prompt for token in (
+        "Add a follow-up", "Plan, search, build anything", "[Image", "[Pasted", "[Attached",
+    )):
+        return None
+    row = cells[local]
+    end = sum(_display_width(ch) for ch in lines[local])
+    if carets[0] > end or row[carets[0]] is None:
+        return None
+    # A CJK continuation cell is part of the same logical character.
+    if row[x] is None:
+        x -= 1
+    return CursorPrompt(
+        prompt,
+        sum(cell is not None for cell in row[4:carets[0]]),
+        sum(cell is not None for cell in row[4:min(x, end)]),
+    )
+
+
 _DEVIN_INPUT_TOP_RE = re.compile(r"^─{10,}(?: .+ ─+)?$")
 _DEVIN_INPUT_BOTTOM_RE = re.compile(r"^─{10,}$")
 _DEVIN_PLACEHOLDERS = (

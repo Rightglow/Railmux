@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, patch
 
 import urwid
 
-from railmux.models import AttentionCategory, AttentionState
+from railmux.models import AttentionCategory, AttentionState, Project
 from railmux.ui.running_pane import RunningEntry, RunningSessionsPane, _RunningRow
 
 
@@ -131,6 +131,83 @@ def test_wheel_over_bottom_border_scrolls_running_list():
 def _running_names(pane: RunningSessionsPane) -> list[str]:
     return [row.entry.tmux_name for row in pane._walker
             if isinstance(row, _RunningRow)]
+
+
+def test_all_agents_shares_visible_project_without_changing_order_focus_or_actions():
+    from railmux.ui.app import App, _Running
+    from railmux.ui.sidebar import SidebarSection
+
+    app = App.__new__(App)
+    app._active_mode_key = "codex"
+    app._running_all_agents = True
+    selected = MagicMock()
+    pane = app._running_pane = RunningSessionsPane(selected, boxed=False)
+    pane.set_all_agents(True)
+    section = SidebarSection(
+        pane, lambda: pane.sidebar_title, lambda: pane.section_count,
+        scope_toggle=(lambda: pane.sidebar_scope, app._toggle_running_scope),
+    )
+    project = Project(Path("/work/alpha"), "alpha", Path(), 2, 0)
+    other = Project(Path("/work/beta"), "beta", Path(), 1, 0)
+    app._running = {
+        "one": _Running("one", "cx-one", "alpha/Fix a/b", project, session_type="codex",
+                        attention=AttentionState(AttentionCategory.ABORTED, "Turn aborted.")),
+        "two": _Running("two", "cc-two", "beta/Next", other),
+        "three": _Running("three", "cu-three", "alpha/Review", project, session_type="cursor"),
+    }
+    app._render_running_pane()
+    pane._walker.set_focus(2)
+
+    def lines():
+        return [line.decode().rstrip() for line in section.render((48, 4)).text]
+
+    mixed = lines()
+    assert "alpha" not in mixed[0]
+    assert mixed[1:] == ["• ! [Codex]  alpha/Fix a/b", "•   [Claude] beta/Next",
+                         "•   [Cursor] alpha/Review"]
+    pane.set_filter("project:alpha")
+    filtered = lines()
+    assert "RUNNING  All  alpha [filtered]" in filtered[0] and "2/3" in filtered[0]
+    assert filtered[1:3] == ["• ! [Codex]  Fix a/b", "•   [Cursor] Review"]
+    assert pane._walker.focus == 1
+    pane.keypress((48, 3), "enter")
+    entry = selected.call_args.args[0]
+    assert (entry.tmux_name, entry.label) == ("cu-three", "[Cursor] alpha/Review")
+
+    pane.set_filter("")
+    assert pane._walker.focus == 2
+    assert lines() == mixed
+    del app._running["two"]
+    app._render_running_pane()
+    assert "RUNNING  All  alpha" in lines()[0]
+    assert lines()[1:3] == filtered[1:3]
+    assert pane._walker.focus == 1
+
+
+def test_all_agents_does_not_merge_different_paths_with_the_same_basename():
+    from railmux.modes import CODEX_MODE
+    from railmux.ui.app import App, _Running
+
+    pane = RunningSessionsPane(on_select=lambda e: None)
+    pane.set_all_agents(True)
+    pane.set_running([
+        App._running_entry(
+            _Running(key, f"cx-{key}", f"proj/{key}", placeholder_path=Path(f"/{key}/proj")),
+            CODEX_MODE, show_agent=True,
+        )
+        for key in ("one", "two")
+    ])
+    assert pane.sidebar_title == "Running"
+    assert all("proj/" in row.render((32,)).text[0].decode() for row in pane._walker)
+
+
+def test_provider_scope_keeps_project_and_ellipsizes_only_overflow():
+    pane = RunningSessionsPane(on_select=lambda e: None)
+    pane.set_running([_entry()])
+    assert pane.sidebar_title == "Running"
+    row = pane._walker[0]
+    assert row.render((10,)).text[0].decode() == "• proj/Te…"
+    assert row.render((11,)).text[0].decode() == "• proj/Test"
 
 
 def test_filter_fuzzy_matches_visible_label_and_provider():
@@ -288,18 +365,11 @@ def test_filter_large_snapshot_performs_no_file_io():
     assert _running_names(pane)
 
 
-# ── status dots ─────────────────────────────────────────────────────────
+# ── status glyphs ───────────────────────────────────────────────────────
 
 def test_running_entry_default_status():
     e = RunningEntry(tmux_name="cc-x", label="test")
     assert e.status == "idle"
-
-
-def test_running_row_uses_status_dot():
-    e = RunningEntry(tmux_name="cc-x", label="test", status="busy")
-    row = _RunningRow(e)
-    # Row renders without error with tuple status dot
-    assert row is not None
 
 
 def test_running_row_attention_is_separate_from_idle_dot():
@@ -330,7 +400,7 @@ def test_running_select_codex_preserves_projects_and_sessions_highlight(monkeypa
     index (not the empty Claude cache), so the running session's row is
     highlighted rather than the pane being cleared."""
     from railmux.ui.app import App, _Running
-    from railmux.models import Project, SessionMeta
+    from railmux.models import SessionMeta
     from railmux.ui.projects_pane import ProjectsPane
     from railmux.ui.sessions_pane import SessionsPane, _SessionRow
 

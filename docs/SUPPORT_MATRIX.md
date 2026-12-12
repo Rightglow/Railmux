@@ -92,9 +92,9 @@ product capability.
 | P10 | Activity, blocked, attention, live, remote-owner, and unresolved status | Supported | Supported | Liveness, activity, and attention remain separate states. `running on HOST` is shared-storage ownership, not a locally attachable Running entry. Normal provider exit removes Running before lease/status validation rather than showing a missing-identity warning. |
 | P11 | Per-provider Projects, Sessions, and Running filters | Supported | Supported | Current filters and selection survive soft restart. |
 | P12 | Switch provider modes without stopping agents in other modes | Supported | Supported | `m`, the clickable status label, and More → Mode open the same picker. Options → Agent mode offers the same providers, including hidden or unavailable modes with running sessions. Each mode keeps its sidebar cursor and viewport during switching. |
-| P13 | Devin local conversations | Development preview on POSIX/WSL | Development preview on POSIX hosts | CLI discovery, start/resume, optional bypass mode (`[devin] auto_run`), Running, stop, session deletion (`devin rm`), live busy/blocked/done/idle status dots, saved-history Preview (`Space`), sidecar rename/star, and info. Managed live history on `railmux ssh` defaults to styled pane capture with leaked prompt-box cleanup and an independent native scrolling option. W07 Ask Railmux is unavailable. Real Linux CLI/tmux validation; macOS and WSL provider flows lack manual evidence. |
-| P14 | Cross-provider session search and Running scope | Supported | Supported | Sidebar `g` and More → Search find running, recent, and starred sessions. Click the Running scope button or press `a` in Running to toggle all agents for this invocation. Running choices retain the exact local binding and saved choices use ordinary provider lease checks. |
-| P15 | Cursor Agent local CLI conversations | Linux development preview | Linux agent host development preview | CLI discovery, new/resume, Running, stop, saved Preview, rename/star/info, cross-provider search, and independent Local/Native history. New launches use a Cursor-assigned chat ID. Older unbound panes use Linux process descriptors. Cursor IDE/cloud chats, saved-chat Delete, and W07 are unavailable. Verified local CLI version/command contract and real stored chat indexing. Interactive/authenticated provider use and additional platforms remain field-test items. |
+| P13 | Devin local conversations | Development preview on POSIX/WSL | Development preview on POSIX hosts | CLI discovery, start/resume, optional bypass mode (`[devin] auto_run`), Running, stop, session deletion (`devin rm`), live busy/blocked/done/idle status markers, saved-history Preview (`Space`), sidecar rename/star, and info. Managed live history on `railmux ssh` defaults to styled pane capture with leaked prompt-box cleanup and an independent native scrolling option. W07 Ask Railmux is unavailable. Real Linux CLI/tmux validation; macOS and WSL provider flows lack manual evidence. |
+| P14 | Cross-provider session search and Running scope | Supported | Supported | Sidebar `g` and More → Search rank exact titles ahead of weaker live matches. Check retained selection on refresh, ellipsized titles, context shortcuts and shared project labels in Running All. Click the Running scope button or press `a` in Running to toggle all agents for this invocation. Running choices retain the exact local binding and saved choices use ordinary provider lease checks. |
+| P15 | Cursor Agent local CLI conversations | Linux development preview | Linux agent host development preview | CLI discovery, new/resume, Running, stop, saved Preview, rename/star/info, cross-provider search and independent Local/Native history. Confirmed Delete removes only a stopped local CLI store including its prompt history, never its independent transcript. New launches use a Cursor-assigned chat ID. Older unbound panes require the pane process's writable main database. SSH click-to-position applies to the focused live software-caret row. Cursor IDE/cloud chats and W07 are unavailable. Real Linux CLI/tmux evidence for resume, indexing and caret movement; full cross-host interaction remains a manual check. |
 
 ### Workspace, lifecycle, and configuration
 
@@ -141,6 +141,8 @@ product capability.
 | S19 | Emergency local `Ctrl-]`, normal tmux detach, and lifecycle exit classification | Supported | Local escape never becomes provider input. During an established display, `Ctrl-C` remains remote input even when Windows surfaces it as a native console signal; setup and reconnect retain local cancellation. |
 | S20 | Consent-based `railmux config --remote HOST` | Supported on POSIX and managed-Windows local runtimes | Two SSH phases pin one POSIX/direct launch family; the probe never sends the display start token or touches a tmux server, the cooked editor preserves local-only history capacity, and Windows remotes require a preinstalled compatible managed runtime. |
 | S21 | Clipboard-image paste into the focused Codex/Claude input | Supported in native Windows and `railmux ssh`; conditional on a local image clipboard reader | Ctrl+V or Alt+V is intercepted only when the clipboard contains a validated PNG and a current agent route exists. SSH uses bounded v17 chunks, SHA-256, exact pane generation, private generated storage, and bracketed path paste without Enter; other input remains byte-exact. Ordinary POSIX local Railmux retains provider-native image paste. |
+| S22 | Local `railmux ssh` destination picker | Interactive SSH client | First painted frame records the destination only. Check first use, retry/edit, recent selection, forgetting, cancellation, explicit-host bypass and non-TTY errors. No change to the remote protocol. |
+| S23 | SSH connection and version display | Conditional | Check startup versions and Options snapshots for the workspace, clients, helpers and protocol. Old clients report unknown, older helpers may not report. Check concurrent viewers, stale metadata, mixed-version attach and reconnect without an upgrade. |
 
 ## Terminal emulator validation
 
@@ -300,10 +302,12 @@ feature:
 4. Add the applicable OS/terminal/provider automated evidence and record any
    remaining manual validation honestly.
 5. Recheck direct Railmux and `railmux ssh`; a transport-only enhancement must
-   not silently change the shared remote workspace.
+   not silently change the shared remote workspace. Check picker cancellation
+   before attach and confirm reconnect stays on the chosen host.
 6. Verify lifecycle safety: detach, Soft Quit, hard quit, watchdog failure,
    reconnect, and terminal restoration must not kill or corrupt provider
-   histories.
+   histories. For Cursor Delete, verify a stopped fixture is removed but live,
+   changed or ambiguous stores and saved transcripts survive.
 7. Update the user contract in `README.md` only when observable behavior or
    limitations change; update architecture invariants when ownership or safety
    changes; update this matrix whenever support scope changes.

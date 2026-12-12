@@ -46,6 +46,7 @@ from railmux import (
     image_paste,
     local_open,
     restart_state,
+    ssh_connections,
     tmux_ctl,
     tmux_health,
     tmux_server,
@@ -69,6 +70,8 @@ from railmux.fast_display_protocol import (
     REMOTE_ATTACH_BUSY,
     REMOTE_HELLO_PREFIX,
     REMOTE_START,
+    VERSIONED_START,
+    VERSION_LABEL,
     RemoteExit,
     decode_claude_history_choice,
     decode_history_prefetch,
@@ -225,6 +228,7 @@ def _emit_remote_hello(
                 else "posix"
             ),
             "version": __version__,
+            "versioned_start": True,
         },
         separators=(",", ":"),
         sort_keys=True,
@@ -233,14 +237,30 @@ def _emit_remote_hello(
     sys.stdout.buffer.flush()
 
 
-def _await_client_start(timeout: float = _START_HANDSHAKE_TIMEOUT) -> bool:
-    """Wait for the compatible local client before attaching to tmux."""
-    readable, _writable, _exceptional = select.select(
-        [sys.stdin.buffer], [], [], timeout
-    )
-    if not readable:
-        return False
-    return sys.stdin.buffer.readline(len(REMOTE_START) + 1) == REMOTE_START
+def _await_client_start(timeout: float = _START_HANDSHAKE_TIMEOUT) -> str | None:
+    """Accept the exact legacy start or a bounded, versioned acknowledgement."""
+    # Avoid buffered read-ahead into the binary stream, and apply the same
+    # deadline even if a client stalls partway through the acknowledgement.
+    fd = sys.stdin.buffer.fileno()
+    deadline = time.monotonic() + timeout
+    line = bytearray()
+    while len(line) < len(VERSIONED_START) + 65:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([fd], [], [], remaining)[0]:
+            return None
+        part = os.read(fd, 1)
+        if not part:
+            return None
+        line.extend(part)
+        if part == b"\n":
+            break
+    if line == REMOTE_START:
+        return "unknown"
+    if line.startswith(VERSIONED_START) and line.endswith(b"\n"):
+        version = line[len(VERSIONED_START):-1].decode("ascii", errors="replace")
+        if VERSION_LABEL.fullmatch(version):
+            return version
+    return None
 
 
 @dataclass(frozen=True)
@@ -3127,31 +3147,17 @@ def _spawn_tmux_client(session_id: str, width: int, height: int) -> tuple[int, i
     return pid, master_fd
 
 
-def _wait_until_attached(session_id: str, pid: int, timeout: float = 2.0) -> bool:
-    """Do not expose a frame until tmux has registered the private client."""
+def _wait_until_attached(session_id: str, pid: int, timeout: float = 2.0) -> str | None:
+    """Return the private client's option name (possibly empty), or None on failure."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if _child_exited(pid):
-            return False
-        try:
-            clients = subprocess.check_output(
-                tmux_server.tmux_argv(
-                    "list-clients", "-F", "#{session_id} #{client_pid}"
-                ),
-                stderr=subprocess.DEVNULL,
-                text=True,
-                timeout=0.5,
-            ).splitlines()
-        except (
-            OSError,
-            subprocess.CalledProcessError,
-            subprocess.TimeoutExpired,
-        ):
-            clients = []
-        if f"{session_id} {pid}" in clients:
-            return True
+            return None
+        clients = ssh_connections.client_options(session_id)
+        if pid in clients:
+            return clients[pid]
         time.sleep(0.01)
-    return False
+    return None
 
 
 def _detach_session_clients(session_id: str) -> None:
@@ -3328,6 +3334,7 @@ def serve(
     height: int,
     fps: float,
     *,
+    client_version: str = "unknown",
     replace_existing_client: bool = False,
     existing_session_only: bool = False,
 ) -> int:
@@ -3379,7 +3386,8 @@ def serve(
         _use_smallest_window_size(session_id)
         compact_ready = _request_compact_resize_preparation(session_id, width, height)
         pid, master_fd = _spawn_tmux_client(session_id, width, height)
-        if not _wait_until_attached(session_id, pid):
+        option = _wait_until_attached(session_id, pid)
+        if option is None:
             _stop_client(pid, master_fd)
             pid = None
             master_fd = None
@@ -3394,7 +3402,8 @@ def serve(
     finally:
         _release_display_lock(lock_fd)
     assert pid is not None and master_fd is not None
-    return _serve_attached(pyte, modes, session_id, width, height, fps, pid, master_fd)
+    with ssh_connections.advertised(session_id, option, client_version):
+        return _serve_attached(pyte, modes, session_id, width, height, fps, pid, master_fd)
 
 
 def _serve_attached(
@@ -4012,7 +4021,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     # Compatibility probes intentionally stop after the hello. Do not emit
     # remote argparse/dependency diagnostics while the local client is asking
     # whether to upgrade; the local side owns that user-facing decision.
-    if not _await_client_start():
+    client_version = _await_client_start()
+    if not client_version:
         return 2
     if args.protocol != PROTOCOL_VERSION:
         print(
@@ -4047,6 +4057,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.width,
             args.height,
             args.fps,
+            client_version=client_version,
             replace_existing_client=args.replace_existing_client,
             existing_session_only=args.existing_session_only,
         )

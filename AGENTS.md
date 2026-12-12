@@ -3,6 +3,10 @@
 This repository's design documentation is written primarily for coding agents
 starting with repository context only.
 
+When adding a CLI provider or changing a provider integration, first read and
+follow [the provider skill](.agents/skills/railmux-provider/SKILL.md). Report
+new/resume, identity recovery, stop/delete and mouse input evidence separately.
+
 Before planning a non-trivial behavior or architecture change:
 
 1. Use [`docs/CODE_MAP.md`](docs/CODE_MAP.md) to identify the owning symbols,

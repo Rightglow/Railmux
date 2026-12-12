@@ -140,8 +140,11 @@ def _cursor_lease_root(_app: App) -> Path:
     return cursor_index.home()
 
 
-def _cursor_cannot_delete(_lineage_count: int) -> str:
-    return "Cursor chat deletion is unavailable in Railmux."
+def _cursor_delete_detail(_lineage_count: int) -> str:
+    return (
+        "Permanently delete this local Cursor CLI chat store.\n"
+        "Saved transcripts, IDE and cloud chats are kept."
+    )
 
 
 def _cursor_kill_detail(_lineage_count: int) -> str:
@@ -267,7 +270,7 @@ CURSOR_ADAPTER = ProviderAdapter(
     build_resume=_cursor_resume,
     lease_root=_cursor_lease_root,
     preview_path=_claude_preview,
-    delete_session_detail=_cursor_cannot_delete,
+    delete_session_detail=_cursor_delete_detail,
     delete_running_detail=_cursor_kill_detail,
 )
 

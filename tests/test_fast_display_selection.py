@@ -439,7 +439,7 @@ def test_local_text_selection_stops_url_before_chinese_prose():
     route = HistorySnapshot(1, "%8", 0, 0, 100, 1)
     source = SelectionSource(
         route,
-        ("See https://github.com/NVIDIA/TensorRT-LLM/pull/17000)，并注明由".encode(),),
+        ("See https://example.org/group/Notebook-App/pull/17000)，并注明由".encode(),),
         0,
     )
     selection = LocalTextSelection()
@@ -451,10 +451,10 @@ def test_local_text_selection_stops_url_before_chinese_prose():
 
     assert action.open_target is not None
     assert action.open_target.value == (
-        "https://github.com/NVIDIA/TensorRT-LLM/pull/17000"
+        "https://example.org/group/Notebook-App/pull/17000"
     )
     assert action.open_target.highlight_text == (
-        b"https://github.com/NVIDIA/TensorRT-LLM/pull/17000"
+        b"https://example.org/group/Notebook-App/pull/17000"
     )
 
 
@@ -556,8 +556,8 @@ def test_local_text_selection_joins_indented_path_split_inside_name():
     source = SelectionSource(
         route,
         (
-            b"Report: /home/user/TensorRT-",
-            b"    LLM/results/index.html",
+            b"Report: /home/user/Notebook-",
+            b"    App/results/index.html",
         ),
         0,
     )
@@ -568,8 +568,8 @@ def test_local_text_selection_joins_indented_path_split_inside_name():
         source,
     )
     assert selection.segments() == (
-        (0, 8, b"/home/user/TensorRT-"),
-        (1, 4, b"LLM/results/index.html"),
+        (0, 8, b"/home/user/Notebook-"),
+        (1, 4, b"App/results/index.html"),
     )
 
 
@@ -641,16 +641,16 @@ def test_local_text_selection_resolves_all_three_soft_wrapped_url_rows():
     source = SelectionSource(
         route,
         (
-            b"    https://github.com/NVIDIA/TensorRT-LLM/blob/746e43a80b418b2e521",
-            b"38846b4789dd6e49f8466/tests/unittest/_torch/visual_gen/multi_gpu/te",
-            b"st_parallel_conv.py#L159-L271",
+            b"    https://example.org/group/Notebook-App/blob/0123456789abcdef012",
+            b"3456789abcdef01234567/tests/unittest/_pages/page_views/multi_tab/te",
+            b"st_parallel_view.py#L159-L271",
         ),
         0,
     )
     expected = (
-        "https://github.com/NVIDIA/TensorRT-LLM/blob/"
-        "746e43a80b418b2e52138846b4789dd6e49f8466/tests/unittest/"
-        "_torch/visual_gen/multi_gpu/test_parallel_conv.py#L159-L271"
+        "https://example.org/group/Notebook-App/blob/"
+        "0123456789abcdef0123456789abcdef01234567/tests/unittest/"
+        "_pages/page_views/multi_tab/test_parallel_view.py#L159-L271"
     )
     expected_segments = (
         (0, 4, source.rows[0][4:]),
@@ -718,7 +718,7 @@ def test_local_text_selection_joins_url_across_codex_ran_decoration():
 
 
 def test_local_text_selection_uses_exact_osc8_target_across_table_rows():
-    target = "https://jirasw.nvidia.com/browse/TRT-28431"
+    target = "https://tasks.example.org/browse/APP-12345"
 
     def linked(label: str) -> bytes:
         return (
@@ -729,7 +729,7 @@ def test_local_text_selection_uses_exact_osc8_target_across_table_rows():
             + b"\033]8;;\033\\"
         )
 
-    visible = ("TRT-28431", "https://", "jirasw.nvidia.co", "m/browse/TRT-28431")
+    visible = ("APP-12345", "https://", "tasks.example.or", "g/browse/APP-12345")
     width = max(len(value) for value in visible)
     route = HistorySnapshot(1, "%8", 7, 3, width, len(visible))
     source = SelectionSource(
@@ -1149,24 +1149,24 @@ def _codex_rows(lines, width):
 def test_local_text_selection_joins_codex_link_followed_by_prose():
     width = 107
     lines = (
-        "  • 新建目录 notes/visualgen-streaming/，报告网页已完成：打开网页 "
-        "(https://sc.talos.nvidia.com/view/home/",
-        "    scratch.taianz_inf/workspace/notes/visualgen-streaming/"
-        "index.html) · 本地文件 (notes/visualgen-",
-        "    streaming/index.html)。包含概念分层、交互流程。",
+        "  • 示例目录 notes/dashboard-rendering/，示例网页已生成：查看页面 "
+        "(https://reports.example.org/view/home/",
+        "    sandbox.sample_dev/workspace/notes/dashboard-rendering/"
+        "index.html) · 本地文件 (notes/dashboard-",
+        "    rendering/index.html)。包含图表说明、操作示例。",
     )
     route = HistorySnapshot(1, "%8", 0, 0, width, len(lines))
     source = SelectionSource(route, _codex_rows(lines, width), 0)
     url = (
-        "https://sc.talos.nvidia.com/view/home/scratch.taianz_inf/"
-        "workspace/notes/visualgen-streaming/index.html"
+        "https://reports.example.org/view/home/sandbox.sample_dev/"
+        "workspace/notes/dashboard-rendering/index.html"
     )
 
     assert _open_target_at(source, 75, 1).value == url
     assert _open_target_at(source, 10, 2).value == url
     # Full-width punctuation ends a path instead of joining the prose.
-    assert _open_target_at(source, 15, 1).value == "notes/visualgen-streaming/"
-    local = "notes/visualgen-streaming/index.html"
+    assert _open_target_at(source, 15, 1).value == "notes/dashboard-rendering/"
+    local = "notes/dashboard-rendering/index.html"
     assert _open_target_at(source, 95, 2).value == local
     assert _open_target_at(source, 8, 3).value == local
 
@@ -1174,25 +1174,25 @@ def test_local_text_selection_joins_codex_link_followed_by_prose():
 def test_local_text_selection_joins_codex_url_split_mid_token():
     width = 92
     lines = (
-        "  • 已在 PR 下回复评论 "
-        "(https://github.com/NVIDIA/TensorRT-LLM/pull/20931#discussion_",
-        "    r4365945486)，建议设置容量限制。",
-        "  • 代码 (https://github.com/NVIDIA/TensorRT-LLM/blob/"
-        "18e0abfc6f8b9982676828cff1e4ebcb",
-        "    1b52815d/tensorrt_llm/_torch/visual_gen/models/qwen_image/"
-        "transformer_qwen_image.",
+        "  • 示例 PR 的讨论链接 "
+        "(https://example.org/group/Notebook-App/pull/12345#discussion_",
+        "    r1234567890)，查看完整讨论记录。",
+        "  • 代码 (https://example.org/group/Notebook-App/blob/"
+        "abcdef0123456789abcdef0123456789",
+        "    abcdef01/notebook_app/_pages/page_views/models/main_panel/"
+        "initializer_main_panel.",
         "    py)。下一步。",
     )
     route = HistorySnapshot(1, "%8", 0, 0, width, len(lines))
     source = SelectionSource(route, _codex_rows(lines, width), 0)
     discussion = (
-        "https://github.com/NVIDIA/TensorRT-LLM/pull/20931"
-        "#discussion_r4365945486"
+        "https://example.org/group/Notebook-App/pull/12345"
+        "#discussion_r1234567890"
     )
     blob = (
-        "https://github.com/NVIDIA/TensorRT-LLM/blob/"
-        "18e0abfc6f8b9982676828cff1e4ebcb1b52815d/tensorrt_llm/_torch/"
-        "visual_gen/models/qwen_image/transformer_qwen_image.py"
+        "https://example.org/group/Notebook-App/blob/"
+        "abcdef0123456789abcdef0123456789abcdef01/notebook_app/_pages/"
+        "page_views/models/main_panel/initializer_main_panel.py"
     )
 
     assert _open_target_at(source, 40, 1).value == discussion

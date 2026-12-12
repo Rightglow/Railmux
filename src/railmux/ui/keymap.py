@@ -136,17 +136,23 @@ def _visible_in(binding: Binding, context: str | None) -> bool:
     return context in binding.contexts
 
 
-def hint_text_for(context: str | None = None) -> str:
+def hint_text_for(context: str | None = None, *, live: bool = False) -> str:
     """Two-line reference: main actions for *context* on the first line,
     utility/exit actions (always the same) on the second.
 
     Pass ``None`` (or omit) for the legacy all-keys view.
     """
-    main = " · ".join(
-        f"{b.hint} {b.desc}"
-        for b in BINDINGS
-        if b.show_in_hint and _visible_in(b, context)
-    )
+    visible = [b for b in BINDINGS if b.show_in_hint and _visible_in(b, context)]
+    priority = {
+        CTX_PROJECTS: ("n", "/", "g", "↵"),
+        CTX_SESSIONS: ("↵", "␣", "i", "a") if live else ("↵", "n", "r", "s", "␣"),
+        CTX_RUNNING: ("↵", "a", "/", "i", "␣"),
+    }.get(context)
+    if priority:
+        visible.sort(key=lambda b: priority.index(b.hint) if b.hint in priority else len(priority))
+    elif context and context.startswith("agent"):
+        visible.sort(key=lambda b: not b.hint.startswith("C-b"))
+    main = " · ".join(f"{b.hint} {b.desc}" for b in visible)
     trail = " · ".join(
         f"{b.hint} {b.desc}"
         for b in _TRAILING

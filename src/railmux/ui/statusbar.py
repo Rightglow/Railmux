@@ -372,7 +372,9 @@ class HintBar(urwid.WidgetWrap):
 
     def __init__(self) -> None:
         self._context: str | None = None
-        self._text = keymap.hint_text_for(self._context).split("\n", 1)[0]
+        self._sessions: urwid.SimpleFocusListWalker | None = None
+        self._layout_key: tuple | None = None
+        self._width = 80
         self._line1 = urwid.Text("", align="left", wrap="clip")
         self._line2 = urwid.Text("", align="left", wrap="clip")
         self._pages: list[tuple[str, str]] = []
@@ -382,6 +384,12 @@ class HintBar(urwid.WidgetWrap):
         body = urwid.Pile([self._line1, self._line2])
         super().__init__(urwid.AttrMap(body, "dim"))
         self._reflow(80)
+
+    def watch_sessions(self, walker: urwid.SimpleFocusListWalker) -> None:
+        # Sample the final focus at render time, not the transient focus of
+        # each intermediate row replacement during an index refresh.
+        self._sessions = walker
+        urwid.connect_signal(walker, "modified", self._invalidate)
 
     def set_loop(self, loop: urwid.MainLoop) -> None:
         self._loop = loop
@@ -394,30 +402,20 @@ class HintBar(urwid.WidgetWrap):
         if context == self._context:
             return
         self._context = context
-        self._text = keymap.hint_text_for(context).split("\n", 1)[0]
-        self._page_idx = 0
-        self._reflow(80)
+        self._reflow(self._width)
 
     def _reflow(self, maxcol: int) -> None:
-        new_pages = reflow_hint_pages(self._text, maxcol, lines=2)
-        # Cast each page to exactly 2 strings to keep the type narrow.
-        new_pages = [(p[0] if len(p) > 0 else "",
-                       p[1] if len(p) > 1 else "") for p in new_pages]
-        pages_changed = len(new_pages) != len(self._pages)
-        self._pages = new_pages
-        # Only reset to page 0 when the number of pages actually changed
-        # (context switch, terminal resize).  Otherwise keep the current
-        # page so the auto-flip animation isn't stomped on every tick.
-        if pages_changed:
-            self._show_page(0)
-        else:
-            # Clamp index in case pages changed slightly but count stayed same.
-            if self._page_idx >= len(self._pages):
-                self._show_page(0)
-            else:
-                line1, line2 = self._pages[self._page_idx]
-                self._line1.set_text(line1)
-                self._line2.set_text(line2)
+        self._width = maxcol
+        row = (self._sessions.get_focus()[0]
+               if self._context == keymap.CTX_SESSIONS and self._sessions else None)
+        live = getattr(row, "hint_live", False)
+        layout_key = (self._context, maxcol, live)
+        if layout_key == self._layout_key:
+            return
+        self._layout_key = layout_key
+        hints = keymap.hint_text_for(self._context, live=live).split("\n", 1)[0]
+        self._pages = [(first, second) for first, second in reflow_hint_pages(hints, maxcol)]
+        self._show_page(0)
 
     def _show_page(self, idx: int) -> None:
         self._page_idx = idx
@@ -442,8 +440,7 @@ class HintBar(urwid.WidgetWrap):
         self._timer_handle = None
         if len(self._pages) <= 1:
             return
-        nxt = (self._page_idx + 1) % len(self._pages)
-        self._show_page(nxt)
+        self._show_page((self._page_idx + 1) % len(self._pages))
 
     def render(self, size, focus: bool = False):
         if size:

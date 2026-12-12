@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections import Counter
 from contextlib import closing
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import hashlib
 import json
 import os
@@ -13,7 +13,7 @@ import select
 import shutil
 import sqlite3
 import subprocess
-from threading import Thread
+from threading import Lock, Thread
 import time
 
 from railmux.models import Project, SessionMeta
@@ -133,7 +133,7 @@ def message_text(row: object) -> tuple[str, str] | None:
     return (role, body) if body else None
 
 
-def _workspace(database: Path) -> Path | None:
+def workspace_for_database(database: Path) -> Path | None:
     workspace_key = database.parent.parent.name
     deadline = time.monotonic() + 0.2
     try:
@@ -219,14 +219,16 @@ def chat_id_for_database(path: Path, root: Path) -> str | None:
         workspace, chat_id, file = path.relative_to(root / "chats").parts
     except ValueError:
         return None
-    if (file not in ("store.db", "store.db-wal", "store.db-shm")
+    # SQLite can open the shared-memory sidecar read/write even on a read-only
+    # connection. Only the main database identifies a possible CLI writer.
+    if (file != "store.db"
             or _ID.fullmatch(chat_id) is None or _WORKSPACE_KEY.fullmatch(workspace) is None):
         return None
     return chat_id
 
 
 def open_chat_ids(pids: tuple[int, ...], root: Path) -> set[str]:
-    """Read only database descriptors owned by the exact pane process tree."""
+    """Read writable main-database descriptors for the supplied provider PIDs."""
     root = root.resolve()
     result = set()
     for pid in pids:
@@ -264,7 +266,21 @@ def transcript_path_matches(path: Path, chat_id: str, root: Path) -> bool:
     return kind == "agent-transcripts" and directory == chat_id and name == f"{chat_id}.jsonl"
 
 
-def _signature(path: Path) -> tuple[int, int, int, int] | None:
+FileSignature = tuple[int, int, int, int]
+
+
+@dataclass(frozen=True)
+class CursorSession(SessionMeta):
+    """Bind a displayed chat to the CLI store observed by this scan, not its JSONL."""
+
+    store_signature: tuple[FileSignature | None, ...] = ()
+    transcript_signature: FileSignature | None = None
+
+
+STORE_FILES = ("store.db", "meta.json", "store.db-wal", "store.db-shm", "prompt_history.json")
+
+
+def file_signature(path: Path) -> FileSignature | None:
     try:
         stat = path.stat()
     except OSError:
@@ -281,6 +297,8 @@ class CursorIndex:
         self.failed = False
         self._worker: Thread | None = None
         self._requested = float("-inf")
+        self._lock = Lock()
+        self._generation = 0
         self._workspace_cache: dict[Path, Path] = {}
         self._records: dict[Path, tuple[tuple, SessionMeta]] = {}
 
@@ -297,13 +315,25 @@ class CursorIndex:
         self._worker.start()
 
     def _refresh(self) -> None:
+        with self._lock:
+            generation = self._generation
         try:
             snapshot = self.scan()
         except OSError:
             self.failed = True
         else:
-            self.snapshot = snapshot
-            self.failed = False
+            with self._lock:
+                if generation == self._generation:
+                    self.snapshot = snapshot
+                    self.failed = False
+
+    def invalidate(self, deleted_id: str) -> None:
+        """An older in-flight inventory must not resurrect a deleted chat."""
+        with self._lock:
+            self._generation += 1
+            self._requested = float("-inf")
+            if self.snapshot is not None:
+                self.snapshot = {k: v for k, v in self.snapshot.items() if k != deleted_id}
 
     def scan(self) -> dict[str, SessionMeta]:
         """Inventory CLI databases only. IDE and subagent transcripts alone cannot resume."""
@@ -323,19 +353,17 @@ class CursorIndex:
                 continue
             # Cursor stores several conversations under one workspace key.
             # The immutable path recovered from a prior read needs no rescan.
-            cwd = self._workspace_cache.get(database) or _workspace(database)
+            cwd = self._workspace_cache.get(database) or workspace_for_database(database)
             if cwd is None:
                 continue
             workspaces[database] = cwd
             metadata_path = database.with_name("meta.json")
             paths = transcripts.get(chat_id, [])
             transcript = paths[0] if len(paths) == 1 else None
-            db_sig, meta_sig, transcript_sig = (
-                _signature(database), _signature(metadata_path),
-                _signature(transcript) if transcript is not None else None,
-            )
-            signature = db_sig, meta_sig, transcript, transcript_sig
-            if db_sig is None:
+            store = tuple(file_signature(database.parent / name) for name in STORE_FILES)
+            transcript_sig = file_signature(transcript) if transcript is not None else None
+            signature = store, transcript, transcript_sig
+            if store[0] is None:
                 continue
             cached = self._records.get(database)
             if cached is not None and cached[0] == signature:
@@ -352,13 +380,14 @@ class CursorIndex:
                     continue
                 title = metadata.get("title")
                 activity = max(sig[3] / 1_000_000_000
-                               for sig in (db_sig, meta_sig, transcript_sig) if sig is not None)
-                row = SessionMeta(
+                               for sig in (*store[:2], transcript_sig) if sig is not None)
+                row = CursorSession(
                     project_for(cwd), chat_id, transcript if transcript_sig else Path(),
                     title.strip()[:120] if isinstance(title, str) and title.strip() else first_user,
                     count, 0, activity,
                     size_bytes=transcript_sig[2] if transcript_sig else 0,
-                    last_user_message=last_user, session_type="cursor",
+                    last_user_message=last_user, session_type="cursor", store_signature=store,
+                    transcript_signature=transcript_sig,
                     status="busy" if role == "user" and time.time() - activity < 120 else "idle",
                 )
             rows[chat_id] = row

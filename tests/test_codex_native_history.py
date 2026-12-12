@@ -166,7 +166,7 @@ def test_item_rollouts_ignore_duplicate_model_items() -> None:
 
 
 def test_codex_cjk_text_breaks_between_characters() -> None:
-    text = "后，NVFP4 Conv 仍更快，而 WinoVAE 的整网优势很大程度来自周边算子融合。" * 3
+    text = "后，A组的 Page 仍更长，而 ReportB 的目录索引可以帮助读者更快找到章节。" * 3
     rows = [row for row in _render([_agent(text)], width=40) if row.strip()]
 
     assert len(rows) > 2
@@ -334,8 +334,8 @@ def test_codex_tui_parity_tables_rules_tasks_strikethrough_and_prompt_extraction
             "```\n\n"
             "| Owner | Status |\n"
             "| --- | --- |\n"
-            "| Yiyun | Migrated H3 to Modeling V2 with SM100 fusion and ongoing runtime work. |\n"
-            "| Kanghwan | Checkpoint loader merged; Rubin recipe PR pending. |"
+            "| Alice | Migrated UI to Layout V2 with custom styles and ongoing legend work. |\n"
+            "| Brooklyn | Document loader merged; table layout PR pending. |"
         ),
     ]
     projected = "".join(

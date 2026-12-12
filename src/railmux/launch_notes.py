@@ -16,7 +16,8 @@ from railmux.config import default_config_path
 _HIGHLIGHTS = {
     "0.5.4": (
         "Try Cursor Agent on Linux. Press m and select Cursor to start or resume a chat.",
-        "Press Space to preview saved Cursor chats. Over SSH, switch between Local and Native history in Options.",
+        "Press Space to preview Cursor chats or d to delete a stopped local chat. Click the input line over SSH to move the caret.",
+        "Run railmux ssh to pick a recent host. Compare client and remote versions in Options.",
     ),
     "0.5.3": (
         "Switch sessions over SSH or on native Windows and return directly to where you were reading.",

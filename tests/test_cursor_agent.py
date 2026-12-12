@@ -3,13 +3,17 @@ import json
 import os
 import sqlite3
 import subprocess
+import threading
 import time
 from contextlib import closing, nullcontext
 from unittest.mock import MagicMock
 
 import pytest
 
-from railmux import cursor_index, fast_display_server, orphan_marker, tmux_ctl, tmux_server
+from railmux import (
+    cursor_delete, cursor_index, fast_display_server, orphan_marker, session_lease, tmux_ctl,
+    tmux_server,
+)
 from railmux.config import load_config
 from railmux.modes import CODEX_MODE, CURSOR_MODE, DEFAULT_MODE_REGISTRY, DEVIN_MODE
 from railmux.provider_adapter import adapter_for
@@ -65,6 +69,167 @@ def test_index_only_lists_verified_cli_chats_and_expires_cached_busy(tmp_path, m
     monkeypatch.setattr(cursor_index.time, "time", lambda: row.last_mtime + 121)
     assert index.scan()[CHAT].status == "idle"
     assert db.is_file()
+
+
+@pytest.fixture
+def delete_app(tmp_path, monkeypatch):
+    if not tmux_ctl.proc_fs_available():
+        pytest.skip("Cursor deletion requires Linux procfs")
+    # Exercise real descriptor checks without depending on unrelated host processes.
+    proc = tmp_path / "proc"
+    proc.mkdir()
+    (proc / str(os.getpid())).symlink_to("/proc/self")
+    monkeypatch.setattr(cursor_delete, "_PROC", proc)
+    root = tmp_path / ".cursor"
+    monkeypatch.setattr(cursor_index, "home", lambda: root)
+    db = make_chat(root, tmp_path, CHAT)
+    db.with_name("prompt_history.json").write_text('["a saved CLI prompt"]')
+    make_chat(root, tmp_path, OTHER, transcript=False)
+    path, = root.glob("projects/*/agent-transcripts/*/*.jsonl")
+    with path.open("a") as target:
+        target.write(json.dumps({
+            "role": "assistant", "message": {"content": [{"type": "text", "text": "Reply"}]},
+        }) + "\n")
+    app = App.__new__(App)
+    app._cursor_index = cursor_index.CursorIndex(root)
+    app._cursor_index.snapshot = app._cursor_index.scan()
+    app._running = {}
+    app._delete_lock = threading.Lock()
+    app._delete_thread = None
+    app._session_cache = MagicMock()
+    app._sidebar = MagicMock(focus_position=1)
+    app._sessions_pane = MagicMock()
+    app._favorites = MagicMock()
+    app._railmux_pane_id = None
+    app._currently_focused_session_meta = lambda: app._cursor_index.snapshot[CHAT]
+    app._set_status = MagicMock()
+    app._close_modal = MagicMock()
+    app._show_overlay = MagicMock()
+    app._show_delete_confirm = MagicMock()
+    app._redraw_focus_state_now = MagicMock()
+    return app, db
+
+
+def test_delete_cursor_confirmed_local_store_only(delete_app, monkeypatch):
+    app, db = delete_app
+    index = app._cursor_index
+    snapshot = index.snapshot
+    transcript = snapshot[CHAT].jsonl_path
+    original = transcript.read_bytes()
+    app._on_delete_session()
+    modal = app._show_delete_confirm.call_args.args[0]
+    assert "local Cursor" in modal._action
+    assert "transcripts" in modal._detail and "cloud" in modal._detail
+    modal.keypress((48, 14), "esc")
+    assert not app._delete_pending() and db.is_file()
+
+    app._open_session_context_menu(snapshot[CHAT])
+    menu = app._show_overlay.call_args.args[0]
+    assert b"Delete" in b"".join(menu.render((36, 16)).text)
+    menu.keypress((36, 16), "end")
+    menu.keypress((36, 16), "enter")
+    assert app._show_delete_confirm.call_count == 2
+    app._show_delete_confirm.call_args.args[0].keypress((48, 14), "y")
+    app._delete_thread.join(timeout=3)
+    assert not db.parent.exists()
+    assert transcript.read_bytes() == original
+    assert set(index.scan()) == {OTHER}
+    assert index.snapshot is snapshot
+
+    # Complete a stale, in-flight scan just after the UI publishes the delete.
+    def stale_scan():
+        assert app._consume_delete_result()
+        return snapshot
+
+    monkeypatch.setattr(index, "scan", stale_scan)
+    index._refresh()
+    assert set(index.snapshot) == {OTHER}
+    assert "Deleted local Cursor" in app._set_status.call_args.args[0]
+    app._session_cache.invalidate.assert_called_once()
+
+
+def test_cursor_delete_metadata_only_wal_store(delete_app):
+    app, db = delete_app
+    other = db.parent.parent / OTHER / "store.db"
+    with closing(sqlite3.connect(other)) as connection:
+        assert connection.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+    index = cursor_index.CursorIndex(app._cursor_index.root)
+    app._cursor_index = index
+    index.snapshot = index.scan()
+    app._do_context_delete(index.snapshot[OTHER])
+    app._show_delete_confirm.call_args.args[0].keypress((48, 14), "enter")
+    app._delete_thread.join(timeout=3)
+    assert app._consume_delete_result()
+    assert not other.parent.exists() and db.is_file(), app._set_status.call_args
+    assert set(index.snapshot) == {CHAT}
+
+
+@pytest.mark.parametrize("key", [CHAT, cursor_index.placeholder_key(CHAT), "__new__-unbound"])
+def test_cursor_started_during_confirmation_never_kills_or_deletes(delete_app, key):
+    app, db = delete_app
+    app._on_delete_session()
+    row = app._cursor_index.snapshot[CHAT]
+    running = _Running(key, "cu-chat", "Test", row.project, session_type="cursor")
+    app._running[key] = running
+    app._kill_tmux_session = MagicMock()
+    app._show_delete_confirm.call_args.args[0].keypress((48, 14), "enter")
+    assert "Stop" in app._set_status.call_args.args[0]
+    assert not app._delete_pending() and db.is_file()
+    app._kill_tmux_session.assert_not_called()
+    # Running-pane d retains its existing kill-only confirmation.
+    app._do_kill_running(running.tmux_name, running.logical_session_id, row.project)
+    app._kill_tmux_session.assert_called_once()
+    assert not app._delete_pending() and db.is_file()
+
+
+def test_cursor_lease_and_external_writer_veto_delete(delete_app):
+    app, db = delete_app
+    index = app._cursor_index
+    row = index.snapshot[CHAT]
+    with closing(session_lease.acquire(index.root, "cursor", [CHAT])):
+        app._do_delete_session(row)
+        assert not app._delete_pending() and db.is_file()
+        assert "Delete refused" in app._set_status.call_args.args[0]
+    with db.open("rb+"):
+        app._do_delete_session(row)
+        app._delete_thread.join(timeout=3)
+        assert app._consume_delete_result()
+    assert "chat is open" in app._set_status.call_args.args[0]
+    assert db.is_file() and CHAT in index.snapshot
+    assert session_lease.active_owner(index.root, "cursor", [CHAT]) is None
+
+
+@pytest.mark.parametrize("change", [
+    "duplicate", "replacement", "linked", "extra", "no-proc", "transcript", "lock", "prompt",
+])
+def test_cursor_delete_fails_closed_on_uncertain_store(delete_app, tmp_path, monkeypatch, change):
+    app, db = delete_app
+    index = app._cursor_index
+    app._on_delete_session()
+    if change == "duplicate":
+        make_chat(index.root, tmp_path / "other", CHAT, transcript=False)
+    elif change == "replacement":
+        db.rename(tmp_path / "old")
+        db.write_bytes((tmp_path / "old").read_bytes())
+    elif change == "linked":
+        db.parent.rename(tmp_path / "foreign")
+        db.parent.symlink_to(tmp_path / "foreign")
+    elif change == "extra":
+        (db.parent / "unrelated").write_text("keep")
+    elif change == "transcript":
+        index.snapshot[CHAT].jsonl_path.write_text("changed\n")
+    elif change == "prompt":
+        db.with_name("prompt_history.json").write_text('["newer prompt"]')
+    elif change == "lock":
+        monkeypatch.setattr(cursor_delete.fcntl, "lockf", MagicMock(side_effect=BlockingIOError))
+    elif change == "no-proc":
+        cursor_delete._PROC.rename(tmp_path / "missing")
+    app._show_delete_confirm.call_args.args[0].keypress((48, 14), "y")
+    app._delete_thread.join(timeout=3)
+    assert app._consume_delete_result()
+    assert app._set_status.call_args.args[1] == "error"
+    assert db.is_file() and db.with_name("meta.json").is_file()
+    assert CHAT in index.snapshot
 
 
 def test_launch_and_resume_use_only_cursor_cli_and_validate_ids(tmp_path, monkeypatch):
@@ -170,15 +335,47 @@ def test_new_pane_promotion_uses_exact_identity(tmp_path, monkeypatch, allocated
         with competing_database.open("rb+"):
             app._resolve_placeholders([project])
         assert tuple(app._running) == (key,)
+        with monkeypatch.context() as tools:
+            tools.setattr(tmux_ctl, "descendant_pids", lambda _pid: (os.getpid(),))
+            tools.setattr(app, "_exact_running_pane", lambda _r: tmux_ctl.PaneIdentity(
+                "%8", 0, name, "$4", "@4", False, 80, 24))
+            with competing_database.open("rb+"):
+                app._resolve_placeholders([project])
+        assert tuple(app._running) == (key,)
         app._write_orphan_marker.assert_not_called()
         app._resolve_placeholders([project])
     else:
-        app._resolve_placeholders([project])
+        # On reconnect the real pane may have swapped into the outer window.
+        # Titles distinguish old launches but cannot establish chat identity.
+        server = tmux_ctl.ServerSnapshot(
+            frozenset({name, "railmux"}), frozenset({"%8", "%9"}),
+            pane_titles=(("railmux", "%8", "Test chat"), (name, "%9", "Other chat")),
+        )
+        app._resolve_placeholders([project], server)
         assert tuple(app._running) == (key,)
+        assert running.label == "workspace/? Test chat"
+        assert "live" not in session_attributes()[CHAT]
         app._write_orphan_marker.assert_not_called()
+        app._ensure_running_session_lease.assert_not_called()
 
         with database.open("rb"):
             app._resolve_placeholders([project])
+        assert tuple(app._running) == (key,)
+        with database.open("rb+"), competing_database.open("rb+"):
+            app._resolve_placeholders([project])
+        assert tuple(app._running) == (key,)
+
+        # A read-only SQLite scan may write the WAL index. A tool launched by
+        # this agent can even hold a writable chat store of its own.
+        with database.with_name("store.db-shm").open("wb+"):
+            app._resolve_placeholders([project])
+        assert tuple(app._running) == (key,)
+        with monkeypatch.context() as tools:
+            tools.setattr(tmux_ctl, "descendant_pids", lambda _pid: (os.getpid(),))
+            tools.setattr(app, "_exact_running_pane", lambda _r: tmux_ctl.PaneIdentity(
+                "%8", 0, name, "$4", "@4", False, 80, 24))
+            with database.open("rb+"):
+                app._resolve_placeholders([project])
         assert tuple(app._running) == (key,)
 
         with database.open("rb+"):

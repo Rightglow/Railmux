@@ -1,6 +1,7 @@
 """Tests for railmux.ui.sessions_pane — callback dispatch (preview vs open)."""
 
 import time
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -525,45 +526,28 @@ def test_enter_on_non_running_session_steals_focus():
     assert open_calls == [True]  # Enter always steals
 
 
-# ── status dots ─────────────────────────────────────────────────────────
+# ── status glyphs ───────────────────────────────────────────────────────
 
-def test_status_dot_idle():
-    from railmux.ui.sessions_pane import _STATUS_DOTS
-    dot = _STATUS_DOTS["idle"]
-    assert isinstance(dot, tuple)
-    assert dot[0] == "status_idle"
-    assert dot[1] == "•"
+@pytest.mark.parametrize("status", ["idle", "busy", "blocked", "done"])
+def test_live_status_dot_matches_running_on_every_background(status):
+    from railmux.ui.running_pane import RunningEntry, _RunningRow
 
-
-def test_status_dot_busy():
-    from railmux.ui.sessions_pane import _STATUS_DOTS
-    dot = _STATUS_DOTS["busy"]
-    assert isinstance(dot, tuple)
-    assert dot[0] == "status_busy"
-
-
-def test_status_dot_blocked():
-    from railmux.ui.sessions_pane import _STATUS_DOTS
-    dot = _STATUS_DOTS["blocked"]
-    assert isinstance(dot, tuple)
-    assert dot[0] == "status_blocked"
+    session = replace(_session(_project(), title="Test"), status=status)
+    entry = RunningEntry("cc-x", "Test", status=status)
+    for selected, focused, suffix in [(False, False, ""), (True, False, "_sel"),
+                                      (True, True, "_focus")]:
+        for row in (_SessionRow(session, is_running=True, is_selected=selected),
+                    _RunningRow(entry, is_selected=selected)):
+            canvas = row.render((6,), focus=focused)
+            assert canvas.text[0].decode() == "• Test"
+            assert list(canvas.content())[0][0][0] == f"status_{status}{suffix}"
 
 
-def test_running_session_row_renders_status_dot():
-    proj = _project()
-    s = _session(proj, title="Busy Session")
-    # Force a non-idle status
-    s = SessionMeta(project=s.project, session_id=s.session_id,
-                    jsonl_path=s.jsonl_path, title=s.title,
-                    message_count=s.message_count, token_total=s.token_total,
-                    last_mtime=s.last_mtime, status="busy")
-    pane = SessionsPane(on_select=lambda s: None)
-    pane.set_sessions(
-        proj, [s], running_ids={s.session_id}, favorite_ids=set())
-    row = [w for w in pane._walker if isinstance(w, _SessionRow)][0]
-    title = row._wrapped_widget.base_widget.contents[0][0]
-    assert title.text.startswith("•")
-    assert title.attrib[0][0] == "status_busy"
+def test_session_title_ellipsizes_only_when_it_exceeds_the_available_cells():
+    session = _session(_project(), title="测试文本")
+    row = _SessionRow(session, is_running=True)
+    assert row.render((7,)).text[0].decode() == "• 测试…"
+    assert row.render((10,)).text[0].decode() == "• 测试文本"
 
 
 def test_stopped_session_row_uses_neutral_hollow_marker():
@@ -598,6 +582,17 @@ def test_remote_lease_marks_host_without_local_running_route():
 
 def _session_meta_text(row: _SessionRow) -> str:
     return row._wrapped_widget.base_widget.contents[1][0].text
+
+
+@pytest.mark.parametrize(("provider", "tokens", "expected"), [
+    ("cursor", 0, "Cursor · idle · 5 msg"),
+    ("cursor", 1200, "Cursor · idle · 5 msg · 1.2k tok"),
+    ("codex", 0, "Codex · idle · 5 msg · 0 tok"),
+])
+def test_only_cursor_unknown_token_count_is_omitted(provider, tokens, expected):
+    session = replace(_session(_project()), session_type=provider, token_total=tokens)
+    row = _SessionRow(session, is_running=True, show_provider=True)
+    assert row.render((50,)).text[1].decode().strip() == expected
 
 
 def test_running_session_meta_replaces_age_with_live_state():
@@ -704,7 +699,7 @@ def test_stopped_attention_keeps_neutral_liveness_marker():
     assert title.attrib[0] == ("dim", 1)
 
 
-def test_attention_badge_survives_narrow_row_clipping():
+def test_attention_badge_survives_narrow_row_ellipsis_and_highlights():
     proj = _project()
     session = _session(proj, title="A very long title")
     session = SessionMeta(
@@ -712,32 +707,14 @@ def test_attention_badge_survives_narrow_row_clipping():
             AttentionCategory.UNKNOWN_ERROR, "Provider reported an error.")},
     )
 
-    canvas = _SessionRow(session, is_running=True).render((5,), focus=False)
-
-    assert canvas.text[0].decode().startswith("• !")
+    row = _SessionRow(session, is_running=True, is_selected=True)
+    for focused, attr in [(False, "attention_sel"), (True, "attention_focus")]:
+        canvas = row.render((5,), focus=focused)
+        assert canvas.text[0].decode() == "• ! …"
+        assert any(style == attr and text == b"!" for style, _, text in list(canvas.content())[0])
 
 
 # ── attribute maps ──────────────────────────────────────────────────────
-
-def test_focus_remap_includes_status_dots():
-    from railmux.ui.sessions_pane import _FOCUS_REMAP
-    for key in ("status_idle", "status_busy", "status_blocked"):
-        assert key in _FOCUS_REMAP, f"{key} missing from _FOCUS_REMAP"
-        assert "focus" in _FOCUS_REMAP[key], \
-            f"{key} focus variant should contain 'focus'"
-    assert _FOCUS_REMAP["attention"] == "attention_focus"
-    assert _FOCUS_REMAP["session_meta"] == "session_meta_focus"
-
-
-def test_selected_map_includes_status_dots():
-    from railmux.ui.sessions_pane import _SELECTED_MAP
-    for key in ("status_idle", "status_busy", "status_blocked"):
-        assert key in _SELECTED_MAP, f"{key} missing from _SELECTED_MAP"
-        assert "sel" in _SELECTED_MAP[key], \
-            f"{key} selected variant should contain 'sel'"
-    assert _SELECTED_MAP["attention"] == "attention_sel"
-    assert _SELECTED_MAP["session_meta"] == "session_meta_sel"
-
 
 def test_session_meta_stays_secondary_when_focused_or_selected():
     session = _session(_project())

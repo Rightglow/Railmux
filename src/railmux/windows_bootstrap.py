@@ -35,7 +35,7 @@ _MINIMUM_WINDOWS_PYTHON = (3, 10)
 def _print_help() -> None:
     print(
         "usage: railmux [OPTIONS]\n"
-        "       railmux ssh HOST [OPTIONS]\n"
+        "       railmux ssh [HOST] [OPTIONS]\n"
         "       railmux config [--remote HOST] [OPTIONS]\n"
         "       railmux doctor [--remote HOST] [OPTIONS]\n"
         "       railmux runtime status [--json] [--verify]\n"

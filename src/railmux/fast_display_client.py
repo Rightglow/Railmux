@@ -53,6 +53,7 @@ from railmux.fast_display_history import (
 from railmux.fast_display_input import (
     BracketedPasteInput,
     ClickTarget,
+    CursorPrompt,
     LocalTextSelection,
     SelectionAction,
     SelectionSegment,
@@ -63,6 +64,7 @@ from railmux.fast_display_input import (
     TerminalInputDecoder,
     _pane_rows,
     bracketed_paste_for_pane,
+    cursor_prompt,
     devin_input_cursor_keys,
     is_termux_environment,
     page_key_direction,
@@ -83,6 +85,8 @@ from railmux.fast_display_protocol import (
     REMOTE_ATTACH_ACCEPTED,
     REMOTE_ATTACH_BUSY,
     REMOTE_START,
+    VERSIONED_START,
+    VERSION_LABEL,
     RemoteExit,
     ScreenUpdate,
     ServerMessageDecoder,
@@ -104,6 +108,7 @@ from railmux.provider_paths import running_in_windows_wrapper
 from railmux.ssh_compat import CompatibilityFacts, decide as decide_compatibility
 from railmux.ssh_args import AppendSshArgument, ExtendSshArguments
 from railmux.ssh_display_diagnostics import SshDisplayRecorder, SshDisplayStats
+from railmux.ssh_picker import choose_host, remember_host
 from railmux.ssh_preflight import (
     LOCAL_ESCAPE,
     REMOTE_HELLO_TIMEOUT as _REMOTE_HELLO_TIMEOUT,
@@ -1981,9 +1986,21 @@ def _remote_install_failure(startup: RemoteStartup, *, environment: str) -> str:
     return f"Remote {environment} installation failed before the handshake."
 
 
-def _send_start(process: subprocess.Popen) -> None:
+def _version_notice(args: argparse.Namespace) -> str:
+    helper = getattr(args, "_ssh_helper_version", "")
+    if not VERSION_LABEL.fullmatch(helper):
+        return ""
+    if helper == __version__:
+        return f"SSH {helper} · "
+    return f"Client {__version__} · remote {helper} · "
+
+
+def _send_start(process: subprocess.Popen, hello: RemoteHello | None) -> None:
+    start = REMOTE_START
+    if hello is not None and hello.versioned_start and VERSION_LABEL.fullmatch(__version__):
+        start = VERSIONED_START + __version__.encode("ascii") + b"\n"
     try:
-        process.stdin.write(REMOTE_START)
+        process.stdin.write(start)
         process.stdin.flush()
     except BrokenPipeError as exc:
         raise ProbeError("remote Railmux exited before accepting the display") from exc
@@ -2049,7 +2066,8 @@ def _reconnect_remote_attach(
                 "reconnect could not start a compatible remote display; "
                 "the Railmux session and agents were left intact"
             )
-        _send_start(process)
+        _send_start(process, hello)
+        args._ssh_helper_version = hello.version
         if cancel_fd is None and timeout is None:
             status = await_remote_attach_status(process)
         else:
@@ -2172,6 +2190,7 @@ def _finish_remote_attach(
     current_size: os.terminal_size,
     process: subprocess.Popen,
     *,
+    hello: RemoteHello | None = None,
     before_interaction: Callable[[], None] | None = None,
     on_stage: Callable[[str], None] | None = None,
 ) -> subprocess.Popen:
@@ -2179,7 +2198,9 @@ def _finish_remote_attach(
     if on_stage is not None:
         on_stage("Attaching to workspace…")
     try:
-        _send_start(process)
+        _send_start(process, hello)
+        if hello is not None:
+            args._ssh_helper_version = hello.version
     except ProbeError:
         _stop_unstarted_remote(process)
         raise
@@ -2194,7 +2215,7 @@ def _finish_remote_attach(
         raise ProbeError("remote display helper failed before attaching")
 
     _stop_unstarted_remote(process)
-    # A current v17 helper holds the mutex only while registering its exact tmux
+    # A current helper holds the mutex only while registering its exact tmux
     # child. Give that ordinary race one fresh SSH process before presenting
     # the explicit legacy-lock takeover choice.
     time.sleep(_REMOTE_ATTACH_RETRY_DELAY)
@@ -2398,6 +2419,7 @@ def prepare_remote_process(
                     args,
                     current_size,
                     process,
+                    hello=hello,
                     before_interaction=before_interaction,
                     on_stage=on_stage,
                 )
@@ -2506,6 +2528,7 @@ def prepare_remote_process(
         args,
         current_size,
         process,
+        hello=startup.hello,
         before_interaction=before_interaction,
         on_stage=on_stage,
     )
@@ -2523,7 +2546,10 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
             "be installed after confirmation; automatic setup never uses sudo."
         ),
     )
-    parser.add_argument("destination", help="SSH destination or configured host alias")
+    parser.add_argument(
+        "destination", nargs="?", metavar="HOST",
+        help="SSH destination or configured alias; omit to choose a recent host",
+    )
     parser.add_argument(
         "--session",
         default="railmux",
@@ -2595,6 +2621,10 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     )
     args = parser.parse_args(raw_argv)
     args.raw_argv = tuple(raw_argv)
+    if args.destination is None and not (sys.stdin.isatty() and sys.stdout.isatty()):
+        parser.error("provide HOST when not using an interactive terminal")
+    if args.destination is not None and args.destination.startswith("-"):
+        parser.error("HOST must not start with '-'")
     if not 1.0 <= args.fps <= 60.0:
         parser.error("--fps must be between 1 and 60")
     if (
@@ -2608,15 +2638,53 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     return args
 
 
-def _devin_click_cursor_input(
+@dataclass
+class _CursorMove:
+    """Pace keys without sleeping: Cursor merges arrows in a single read."""
+
+    click: SgrMouseEvent
+    route: HistorySnapshot
+    prompt: CursorPrompt
+    due: float
+    expires: float
+    sent: int = 0
+
+    def step(self, screen: AppliedScreen, history: LocalHistoryView, now: float) -> bytes | None:
+        """One arrow, None to wait for progress, or empty bytes to stop."""
+        if now >= self.expires or history.active or screen.cursor_visible:
+            return b""
+        focused = history.pane_id_at_position(screen.cursor_x, screen.cursor_y)
+        source = history.selection_source(self.click, screen.rows, focused_pane_id=focused)
+        if (source is None or not source.semantic_open or source.route.mouse_forwardable
+                or source.route.route_generation != self.route.route_generation
+                or not history._same_geometry(self.route, source.route)):
+            return b""
+        current = cursor_prompt(source, self.click)
+        if current is None or current.text != self.prompt.text or current.target != self.prompt.target:
+            return b""
+        distance = self.prompt.target - self.prompt.position
+        direction = 1 if distance > 0 else -1
+        progress = direction * (current.position - self.prompt.position)
+        if not 0 <= progress <= self.sent or self.sent >= abs(distance):
+            return b""
+        # Bound outstanding arrows even when the display stalls. Never catch
+        # up in a burst or replay an unacknowledged key.
+        self.due = now + 0.015
+        if self.sent - progress >= 8:
+            return None
+        self.sent += 1
+        return b"\x1b[C" if direction > 0 else b"\x1b[D"
+
+
+def _prompt_click(
     event: SgrMouseEvent,
     selection_action: SelectionAction,
     selection_source: SelectionSource | None,
     latest_screen: AppliedScreen | None,
     history: LocalHistoryView,
     focused_pane_id: str | None,
-) -> bytes:
-    """Return arrow keys to reposition Devin's prompt cursor on a pure click."""
+) -> bytes | _CursorMove:
+    """Reposition an editor only for a pure click inside the focused live pane."""
     if (
         event.pressed
         or (event.button & 3) != 0
@@ -2631,6 +2699,13 @@ def _devin_click_cursor_input(
     route = selection_source.route
     if route.pane_id != focused_pane_id or route.mouse_forwardable:
         return b""
+    press = selection_action.replay_events[0]
+    if (not latest_screen.cursor_visible and event.button == press.button == 0
+            and (event.x, event.y) == (press.x, press.y)):
+        prompt = cursor_prompt(selection_source, event)
+        if prompt and prompt.position != prompt.target:
+            now = time.monotonic()
+            return _CursorMove(event, route, prompt, now, now + 2.5)
     pane_cells, _links = _pane_rows(selection_source)
     return devin_input_cursor_keys(
         pane_cells,
@@ -2641,7 +2716,9 @@ def _devin_click_cursor_input(
     )
 
 
-def run(args: argparse.Namespace) -> int:
+def run(
+    args: argparse.Namespace, *, on_first_frame: Callable[[str], None] = remember_host,
+) -> int:
     diagnostic_started = time.monotonic()
     recorder = SshDisplayRecorder(__version__, PROTOCOL_VERSION)
     try:
@@ -2709,6 +2786,7 @@ def run(args: argparse.Namespace) -> int:
     surface.screen_held = lambda: history.switch_deadline is not None
     history_paint = _DeferredHistoryPaint()
     selection = LocalTextSelection()
+    cursor_move: _CursorMove | None = None
     touch_keyboard = TermuxTouchKeyboard(enabled=not args.no_mouse and termux_touch)
     selector = selectors.DefaultSelector()
     selector.register(process.stdout.fileno(), selectors.EVENT_READ, "remote")
@@ -2958,6 +3036,9 @@ def run(args: argparse.Namespace) -> int:
         nonlocal selection_clear_at
         nonlocal path_open_prompt, path_open_prompt_mouse_button
         nonlocal local_status_mouse_button
+        nonlocal cursor_move
+        if not isinstance(part, SgrMouseEvent) or not part.is_hover_motion:
+            cursor_move = None
         opaque_paste = isinstance(part, BracketedPasteInput)
         if opaque_paste:
             part = bracketed_paste_for_pane(
@@ -3260,7 +3341,7 @@ def run(args: argparse.Namespace) -> int:
                 else:
                     begin_path_open(target)
             if selection_action.handled:
-                cursor_keys = _devin_click_cursor_input(
+                cursor_keys = _prompt_click(
                     part,
                     selection_action,
                     pointer_source,
@@ -3268,7 +3349,9 @@ def run(args: argparse.Namespace) -> int:
                     history,
                     focused_pane_id,
                 )
-                if cursor_keys:
+                if isinstance(cursor_keys, _CursorMove):
+                    cursor_move = cursor_keys
+                elif cursor_keys:
                     send_protocol_frame(encode_input(cursor_keys))
                 return
             received_at = time.monotonic()
@@ -3382,7 +3465,7 @@ def run(args: argparse.Namespace) -> int:
             send_protocol_frame(encode_input(part))
 
     surface.show_local_status(
-        "Ctrl-] disconnects · Ctrl-B d detaches · "
+        f"{_version_notice(args)}Ctrl-] disconnects · Ctrl-B d detaches · "
         f"mouse/copy {'off' if args.no_mouse else 'on'} · "
         f"reconnect {'on' if args.reconnect else 'off'}",
         interruptible=True,
@@ -3415,6 +3498,7 @@ def run(args: argparse.Namespace) -> int:
                     )
                 observed_size = os.get_terminal_size(sys.stdout.fileno())
                 if observed_size != local_size:
+                    cursor_move = None
                     history_paint.discard()
                     selection.cancel()
                     selection_clear_at = None
@@ -3505,6 +3589,7 @@ def run(args: argparse.Namespace) -> int:
                     timeout=min(
                         terminal_input.next_timeout(),
                         history_paint.next_timeout(),
+                        max(0.0, cursor_move.due - time.monotonic()) if cursor_move else 0.1,
                         max(0.0, switch_deadline - time.monotonic())
                         if switch_deadline is not None else 0.1,
                     )
@@ -3716,6 +3801,7 @@ def run(args: argparse.Namespace) -> int:
                                     max(0.0, time.monotonic() - diagnostic_started)
                                     * 1000
                                 )
+                                on_first_frame(args.destination)
                             painted_rows += len(applied.changed_rows)
                         if history.switch_needs_capture or (
                             saw_screen_update and route_refresh_needed
@@ -3783,6 +3869,17 @@ def run(args: argparse.Namespace) -> int:
                 if image_upload is not None:
                     image_upload.pump(protocol_writer)
                 protocol_writer.flush()
+                if cursor_move is not None and now >= cursor_move.due:
+                    if (latest_screen is None or local_exit or remote_closed or awaiting_keyframe
+                            or image_upload is not None or protocol_writer.pending_bytes):
+                        cursor_move = None
+                    else:
+                        arrow = cursor_move.step(latest_screen, history, now)
+                        if arrow:
+                            send_protocol_frame(encode_input(arrow))
+                            protocol_writer.flush()
+                        elif arrow == b"":
+                            cursor_move = None
                 if protocol_writer.failed:
                     remote_closed = True
                 if history_paint.flush(
@@ -3900,6 +3997,7 @@ def run(args: argparse.Namespace) -> int:
                     process.poll() is not None and not events
                 )
                 if connection_ended:
+                    cursor_move = None
                     if touch_keyboard.cancel():
                         surface.resume_mouse()
                     old_fd = process.stdout.fileno()
@@ -3986,7 +4084,7 @@ def run(args: argparse.Namespace) -> int:
                             (
                                 "Reconnected; image paste was cancelled safely"
                                 if image_was_cancelled
-                                else "Reconnected; waiting for a fresh screen"
+                                else f"{_version_notice(args)}Reconnected; waiting for a fresh screen"
                             ),
                             level="warning" if image_was_cancelled else "info",
                         )
@@ -4083,6 +4181,33 @@ def run(args: argparse.Namespace) -> int:
     return 0
 
 
+def _pick_and_run(args: argparse.Namespace) -> int:
+    connected = False
+
+    def connected_to(host: str) -> None:
+        nonlocal connected
+        connected = True
+        remember_host(host)
+
+    previous = error = ""
+    while True:
+        host = choose_host(previous, error, mouse=not args.no_mouse)
+        if host is None:
+            return 0
+        # Keep the chosen host for upgrade re-exec, but never carry a probed
+        # remote launch mode from one destination to another.
+        attempt = argparse.Namespace(**vars(args))
+        attempt.destination = host
+        attempt.raw_argv = (host, *args.raw_argv)
+        try:
+            return run(attempt, on_first_frame=connected_to)
+        except ProbeError as exc:
+            if connected:
+                raise
+            previous, error = host, str(exc)
+            print(f"error: {error}", file=sys.stderr)
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     kept_alt = False
     try:
@@ -4091,13 +4216,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
         try:
             try:
-                kept_alt = bool(maybe_show_launch_notes(keep_alternate_screen=True))
+                kept_alt = bool(maybe_show_launch_notes(
+                    keep_alternate_screen=args.destination is not None,
+                ))
             except TypeError:
                 maybe_show_launch_notes()
         except KeyboardInterrupt:
             return 130
         try:
+            if args.destination is None:
+                return _pick_and_run(args)
             return run(args)
+        except KeyboardInterrupt:
+            return 130
         finally:
             if kept_alt:
                 try:

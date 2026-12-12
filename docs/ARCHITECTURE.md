@@ -768,15 +768,46 @@ runtime instructions, and provider session files remain outside that repair.
 
 ### SSH startup presentation
 
+With no destination, an interactive client selects one locally before remote
+setup. No terminal means a usage error, never an implicit connection. An
+explicit destination bypasses selection. The picker can retry failed startup
+with fresh per-attempt discovery state; upgrade re-exec includes the selected
+destination. After the first valid screen, reconnect and lifecycle exit rules
+own the connection and cannot reopen the picker.
+
+The first painted frame of either launch path triggers one best-effort
+background update of the client's private `ssh-hosts.json`. A file lock and
+atomic replacement serialize the 20 most recent distinct destinations and
+explicit removals. Only picker-compatible addresses are eligible; never
+persist SSH arguments or add hostnames to diagnostics.
+
 Before that cooked-mode handshake begins, the local client paints the same
 terminal-native workspace-restoration surface as a direct launch. It is local
 feedback only: it grants no protocol authority and is replaced by the first
 validated display keyframe. Authentication, compatibility, installation, and
 attach prompts remain cooked-mode interactions.
 
+### SSH version visibility
+
+The optional `versioned_start` hello flag accepts `RAILMUX-START/2 <version>`
+as a single newline-terminated acknowledgement. Clients use the exact `/1`
+token without this opt-in. Helpers accept both forms under one deadline,
+with at most 64 ASCII version characters and no binary read-ahead. The
+version is informational; neither binary framing nor upgrade consent changes.
+
+The client displays its own negotiated versions at startup. Options belongs
+to the shared controller and cannot identify which viewer pressed `o`.
+Each helper advertises only client version (unknown for `/1`), helper version
+and protocol in a session option keyed by the exact tmux client PID and
+creation time. A normal exit unsets it. On opening Options, intersect those
+records with live clients of the same immutable session, ignoring stale or
+malformed entries. A missing creation time, older helper or failed lookup
+means no report, not proof of a local connection. The running controller's
+own version may differ from a newly installed helper.
+
 ### SSH attach contention and helper leases
 
-Protocol v17 reports a second bounded status after the attach boundary and
+The helper reports a second bounded status after the attach boundary and
 before the first binary display frame. Current helpers may coexist: a flock
 serializes only immutable-session validation plus exact child-PID attach, and
 is released before display service begins. Every helper sends heartbeats; 45
@@ -901,17 +932,33 @@ The Linux Cursor adapter inventories CLI stores at
 worker. It accepts a workspace only when the provider's workspace metadata
 matches the directory key. It associates top-level JSONL transcripts by a
 unique CLI chat UUID. Editor-only and subagent transcripts confer no resume
-authority. Both stores are read-only from Railmux.
+authority. Discovery and Preview are read-only.
 
 A new pane requests an ID with Cursor's `create-chat` command and launches
 with that ID. The placeholder key persists the allocation in its exact tmux
 launch marker. Once the indexed conversation matches that ID and workspace,
 the pane can resolve even when Linux denies access to its descriptors. An
-observable different database writer vetoes that match. Older placeholders
-still require an open database from the exact pane process tree. An explicit
-`--resume <chat UUID>` uses the provider lease and an
+observable different database writer in the pane process tree vetoes that match.
+Older placeholders require a writable main database on the pane process
+itself. Tool subprocesses and writable SQLite sidecars from read-only queries
+cannot establish chat identity. Until then
+an exact recovered pane's printable title may label it with `?`, but grants
+no chat identity, live Sessions highlight, lease or deletion authority.
+An explicit `--resume <chat UUID>` uses the provider lease and an
 exact tmux marker. A resolved marker can restore a live pane before the index
-publishes. Delete and Ask Railmux are unavailable in this mode.
+publishes. Ask Railmux is unavailable in this mode.
+
+Confirmed deletion is limited to stopped local CLI stores. The background
+transaction holds the shared chat lease, checks the indexed store identity
+and workspace again, and requires exclusive file locks before removal.
+The Cursor home itself can be redirected, but its resolved location must
+remain stable. Observable open descriptors veto deletion. Restricted access
+to other processes' descriptors does not substitute for or waive the lease
+and database locks. The manifest covers the database, its SQLite sidecars
+and optional chat-local `prompt_history.json`. Unknown files, linked store entries, ambiguous IDs and
+changed identities prevent deletion. Neither a transcript path nor a live pane is
+deletion authority. Transcripts, IDE and cloud data are never deleted.
+Invalidate the removed row and reject stale in-flight index publications.
 
 Cursor Preview formats user and assistant text from the provider's saved
 transcript. In SSH Local mode, managed scrolling retains styled raw tmux
@@ -920,6 +967,13 @@ alternate screen can fall back to the validated transcript and merge the live
 rows using the shared history seam. A different current database writer
 disables that fallback. Cursor Native mode forwards scroll input. Direct live
 scrolling stays native.
+
+For an unmodified click on a focused live SSH prompt, the client recognizes
+Cursor's inverse software caret on the clicked row, inside the padded editor
+above its model and directory lines. It counts wide cells once and sends
+individual paced arrows because the CLI can merge a batch into a single key.
+Bound in-flight movement and cancel on new input, route or content changes,
+resize, backpressure or disconnect. Native mouse, links and selection win.
 
 ## Sidebar rows are disposable views
 
@@ -934,6 +988,13 @@ controller keyed by stable identity (`encoded_name`, `session_id`, or exact
 tmux name). `ClickableRow`'s class-level double-click state and `click_key` are
 the reference pattern. Rendering caches are an optimization only and must not
 become a second state authority.
+
+Running All factors a common visible project into its header only when
+paths and labels agree. Filtering and actions retain the original entries,
+including their order. Sessions and Running share the Help legend's coloured
+dots. Long titles stay ellipsized. The two-line footer rotates shortcuts
+in context order based on focus and live status. The timer belongs to the
+footer, not the row.
 
 Click intent must also survive controller redirects. In particular, opening a
 Sessions row may discover that its provider is already live and redirect
@@ -1364,7 +1425,11 @@ choices carry the exact in-memory binding from the registry. Saved choices
 use the normal provider-specific resume path and its session lease checks.
 Codex and Devin use their published index snapshots. Claude reads its recent
 projects and starred sessions in a worker with a private cache. The picker
-filters those results in memory. The Running title shows the current CLI or
+filters those results in memory. Exact titles precede phrase prefixes, word
+starts, substrings, literal cross-field matches and fuzzy matches. Live,
+starred and recent ordering breaks ties. Editing the query selects the top
+match; asynchronous refresh retains the selected identity.
+The Running title shows the current CLI or
 All as a scope button. Clicking it or pressing `a` while Running has focus
 toggles the same invocation-local projection. Wheel input over the button
 still scrolls Running. Opening a foreign Running entry leaves the browsing

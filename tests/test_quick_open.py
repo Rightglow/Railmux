@@ -175,7 +175,7 @@ def test_quick_open_ranks_results_and_shows_truncation_footer():
     for ch in "fp8":
         modal.keypress(size, ch)
     assert [c.identity[2] for c in modal._shown] == [
-        "r-live", "s-star", "s-prefix", "s-sub", "s-fuzzy",
+        "s-prefix", "r-live", "s-star", "s-sub", "s-fuzzy",
     ]
 
     # >80 matches appends a transparent truncation footer row.
@@ -189,6 +189,26 @@ def test_quick_open_ranks_results_and_shows_truncation_footer():
     assert len(modal_many._shown) == 80
     last_row_text = b"".join(modal_many._rows[-1].render((70,)).text).decode()
     assert "Showing 80 of 95" in last_row_text
+
+
+def test_query_selects_exact_title_but_refresh_keeps_manual_selection():
+    choices = [
+        SessionChoice(("running", "cursor", "live"), "Build logs review", "Cursor",
+                      "work", "Running", Mock(), starred=True),
+        SessionChoice(("saved", "codex", "exact"), "Build logs", "Codex",
+                      "work", "Saved", Mock()),
+    ]
+    modal = QuickOpen(choices, Mock(), "Pane 1")
+    size = (50, 12)
+    assert modal._selected() == choices[0]
+    for ch in "build LOGS":
+        modal.keypress(size, ch)
+    assert modal._selected() == choices[1]
+    modal.keypress(size, "down")
+    modal.set_choices(choices, loading=False)
+    modal.keypress(size, "enter")
+    choices[0].on_open.assert_called_once()
+    choices[1].on_open.assert_not_called()
 
 
 def test_app_quick_open_commands_all_bind_existing_methods():

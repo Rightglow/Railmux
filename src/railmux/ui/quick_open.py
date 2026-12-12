@@ -253,7 +253,7 @@ class QuickOpen(urwid.WidgetWrap):
             "body",
         )
         super().__init__(_modal_box(self._frame, title="Search sessions", pad_x=0))
-        urwid.connect_signal(self._edit, "change", lambda _edit, text: self._rebuild(text))
+        urwid.connect_signal(self._edit, "change", lambda _edit, text: self._rebuild(text, new_query=True))
         urwid.connect_signal(self._rows, "modified", self._sync_selection)
         self._rebuild("")
 
@@ -268,7 +268,7 @@ class QuickOpen(urwid.WidgetWrap):
         self._view = (self._view + 1) % len(self._VIEWS)
         self._rebuild(self._edit.get_edit_text())
 
-    def _rebuild(self, query: str) -> None:
+    def _rebuild(self, query: str, *, new_query: bool = False) -> None:
         if query.startswith(">") and self._commands:
             self._command_mode = True
             self._hint_offset = 0
@@ -293,11 +293,14 @@ class QuickOpen(urwid.WidgetWrap):
 
         self._command_mode = False
         self._shown_commands = []
-        previous = self._selected()
+        # Keep manual navigation across async refreshes, but let Enter follow
+        # the best match when the user changes the query.
+        previous = None if new_query else self._selected()
         self._scope.set_label(self._VIEWS[self._view])
         matched_pairs: list[tuple[tuple[int, int, int, int], SessionChoice]] = []
         terms = tuple(query.split())
         lower_terms = tuple(t.lower() for t in terms)
+        phrase = " ".join(lower_terms)
         for recency_idx, choice in enumerate(self._choices):
             if self._view == 1 and choice.identity[0] != "running":
                 continue
@@ -307,25 +310,25 @@ class QuickOpen(urwid.WidgetWrap):
             if not all(any(fuzzy_match(term, field) for field in fields) for term in terms):
                 continue
             if lower_terms:
-                title_l = choice.title.lower()
-                proj_l = choice.project.lower()
-                prov_l = choice.provider.lower()
-                if all(title_l.startswith(t) for t in lower_terms):
+                title_l = " ".join(choice.title.lower().split())
+                if title_l == phrase:
                     match_rank = 0
-                elif all(f" {t}" in title_l for t in lower_terms):
+                elif title_l.startswith(phrase):
                     match_rank = 1
-                elif all(t in title_l for t in lower_terms):
+                elif all(f" {t}" in f" {title_l}" for t in lower_terms):
                     match_rank = 2
-                elif all(t in title_l or t in proj_l or t in prov_l for t in lower_terms):
+                elif all(t in title_l for t in lower_terms):
                     match_rank = 3
-                else:
+                elif all(any(t in field.lower() for field in fields) for t in lower_terms):
                     match_rank = 4
+                else:
+                    match_rank = 5
             else:
                 match_rank = 0
             rank_key = (
+                match_rank,
                 0 if choice.identity[0] == "running" else 1,
                 0 if choice.starred else 1,
-                match_rank,
                 recency_idx,
             )
             matched_pairs.append((rank_key, choice))
