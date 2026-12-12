@@ -903,9 +903,13 @@ matches the directory key. It associates top-level JSONL transcripts by a
 unique CLI chat UUID. Editor-only and subagent transcripts confer no resume
 authority. Both stores are read-only from Railmux.
 
-A new pane binds a Cursor chat only when the exact pane process or a descendant
-holds its validated chat database open. Workspace and timestamp are
-insufficient. An explicit `--resume <chat UUID>` uses the provider lease and an
+A new pane requests an ID with Cursor's `create-chat` command and launches
+with that ID. The placeholder key persists the allocation in its exact tmux
+launch marker. Once the indexed conversation matches that ID and workspace,
+the pane can resolve even when Linux denies access to its descriptors. An
+observable different database writer vetoes that match. Older placeholders
+still require an open database from the exact pane process tree. An explicit
+`--resume <chat UUID>` uses the provider lease and an
 exact tmux marker. A resolved marker can restore a live pane before the index
 publishes. Delete and Ask Railmux are unavailable in this mode.
 
@@ -1453,9 +1457,12 @@ closes the confirmation, paints a durable bounded
 `Deleting “session name”…` status-right message,
 returns any displayed pane, and freezes the revalidated tmux identity plus the
 provider-history targets into one immutable task. One worker performs the
-blocking exact kill, bounded writer-exit wait, and provider/filesystem cleanup;
-it must not touch widgets, Running state, or mutable indexes. A later Urwid
-refresh atomically consumes the result, invalidates the appropriate provider
+blocking exact kill, up to ten seconds of writer-exit polling under the
+deletion lease, and provider/filesystem cleanup. If all captured processes
+exit within that window, the original confirmation covers cleanup. If the wait
+expires, the worker keeps the history. The UI thread owns widgets, Running
+state, and mutable indexes. A later Urwid refresh atomically consumes the
+result, invalidates the appropriate provider
 views, and replaces progress with the final success, partial-failure, or error
 message. A second delete cannot start while that task or its unpublished result
 exists. Routine status TTL expiry must not replace that deleting message before

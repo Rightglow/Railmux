@@ -126,8 +126,8 @@ def _devin_preview(_app: App, session: SessionMeta) -> Path | None:
     return devin_index.preview_source(session.session_id)
 
 
-def _cursor_new(_app: App, binary: str, _cwd: Path) -> tuple[list[str], None]:
-    return cursor_index.command(binary), None
+def _cursor_new(_app: App, binary: str, cwd: Path) -> tuple[list[str], None]:
+    return cursor_index.command(binary, cursor_index.create_chat(binary, cwd)), None
 
 
 def _cursor_resume(

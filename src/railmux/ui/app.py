@@ -148,6 +148,7 @@ _STATUS_CYAN = "#00e5ff"
 _TERMINAL_COLORS = 2**24
 _CODEX_ROLLOUT_PROBE_TTL_S = 2.0
 _DEVIN_STATUS_PROBE_TTL_S = 1.0
+_DELETE_WRITER_EXIT_TIMEOUT_S = 10.0
 _SESSION_LEASE_PROBE_TTL_S = 2.0
 _LeaseProbeKey = tuple[Path, str, tuple[str, ...]]
 _LeaseProbeResults = dict[_LeaseProbeKey, tuple[float, Optional[session_lease.LeaseOwner]]]
@@ -6002,11 +6003,13 @@ class App:
             self._set_status("Pick a project first.")
             return
         proj = self._selected_project
-        placeholder = self._new_placeholder_key()
         mode = self._active_mode()
         if mode in (DEVIN_MODE, CURSOR_MODE) and self._warn_missing_mode_binary(mode):
             return
-        cmd, env = self._new_agent_command(mode, proj.real_path)
+        launch = self._prepare_new_session(mode, proj.real_path)
+        if launch is None:
+            return
+        placeholder, cmd, env = launch
         slot_kwargs = (
             {} if slot is self._primary_slot else {"slot": slot})
         if self._launch(
@@ -6024,6 +6027,18 @@ class App:
         adapter = provider_adapter.adapter_for(mode.session_type)
         return adapter.build_new(self, self._configured_mode_binary(mode), cwd)
 
+    def _prepare_new_session(
+        self, mode: AgentMode, cwd: Path,
+    ) -> tuple[str, list[str], dict[str, str] | None] | None:
+        try:
+            cmd, env = self._new_agent_command(mode, cwd)
+        except ValueError as exc:
+            self._set_status(str(exc), "error")
+            return None
+        key = (cursor_index.placeholder_key(cmd[-1])
+               if mode == CURSOR_MODE else self._new_placeholder_key())
+        return key, cmd, env
+
     def _on_new_project_submit(self, path: Path) -> None:
         self._close_modal()
         mode = self._active_mode()
@@ -6036,7 +6051,6 @@ class App:
         except OSError as e:
             self._set_status(str(e), "error")
             return
-        placeholder = self._new_placeholder_key()
         project = None
         if mode.project_source == ProjectSource.CODEX:
             project = self._synthesise_codex_project(path)
@@ -6044,7 +6058,10 @@ class App:
             project = devin_index.project_for(path)
         elif mode == CURSOR_MODE:
             project = cursor_index.project_for(path)
-        cmd, env = self._new_agent_command(mode, path)
+        launch = self._prepare_new_session(mode, path)
+        if launch is None:
+            return
+        placeholder, cmd, env = launch
         target_slot = self._agent_workspace().target
         slot_kwargs = (
             {} if target_slot is self._primary_slot
@@ -11145,9 +11162,10 @@ class App:
     @staticmethod
     def _running_entry(r: _Running, mode: AgentMode, *, show_agent: bool = False) -> RunningEntry:
         path = r.placeholder_path
+        provider_tag = f"[{mode.label}]"
         return RunningEntry(
             tmux_name=r.tmux_name,
-            label=f"[{mode.label}] {r.label}" if show_agent else r.label,
+            label=f"{provider_tag:<8} {r.label}" if show_agent else r.label,
             project_label=(
                 r.project.display_name if r.project is not None
                 else path.name if path is not None else ""
@@ -11555,8 +11573,15 @@ class App:
                 pane = self._exact_running_pane(r)
                 if pane is None:
                     continue
+                expected = cursor_index.placeholder_chat_id(r.key)
                 open_ids = cursor_index.open_chat_ids(
                     (pane.pane_pid, *tmux_ctl.descendant_pids(pane.pane_pid)), cursor_index.home())
+                if expected is not None:
+                    # The ID was allocated by Cursor and passed to this pane
+                    # on launch. A visible different writer still vetoes it.
+                    if open_ids and open_ids != {expected}:
+                        continue
+                    open_ids = {expected}
                 sessions = [meta for meta in self._cursor_sessions(project.real_path)
                             if meta.session_id in open_ids and meta.session_id not in claimed]
                 if len(sessions) != 1 or self._exact_running_pane(r) != pane:
@@ -12249,6 +12274,9 @@ class App:
                 self, "_claude_home", Path.home() / ".claude"),
             lease_claim=delete_lease,
         )
+        if exact_pane is not None and writer_pids:
+            self._delete_progress_text = "Stopping the running session before deleting…"
+            self._set_status(self._delete_progress_text, "info", force=True)
         lock = self._delete_lock
 
         def _worker() -> None:
@@ -12304,12 +12332,11 @@ class App:
                                  "nothing was deleted"),
                     status_level="error",
                 )
-            if (task.writer_pids
-                    and not tmux_ctl.wait_for_processes_exit(task.writer_pids)):
+            if task.writer_pids and not tmux_ctl.wait_for_processes_exit(
+                    task.writer_pids, timeout=_DELETE_WRITER_EXIT_TIMEOUT_S):
                 return _DeleteResult(
                     task=task,
-                    status_text=(f"{task.tmux_name} is still shutting down; "
-                                 "nothing was deleted"),
+                    status_text=f"History kept. {task.tmux_name} is still shutting down.",
                     status_level="error",
                     views_changed=True,
                 )

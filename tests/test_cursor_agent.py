@@ -11,10 +11,11 @@ import pytest
 
 from railmux import cursor_index, fast_display_server, orphan_marker, tmux_ctl, tmux_server
 from railmux.config import load_config
-from railmux.modes import CURSOR_MODE, DEFAULT_MODE_REGISTRY
+from railmux.modes import CODEX_MODE, CURSOR_MODE, DEFAULT_MODE_REGISTRY, DEVIN_MODE
 from railmux.provider_adapter import adapter_for
 from railmux.restart_state import OuterTmuxIdentity
 from railmux.ui.app import App, _Running
+from railmux.ui.sessions_pane import SessionsPane
 
 CHAT = "188b5389-5701-421f-86db-d4be8f126032"
 OTHER = "6be56284-a901-437a-81d1-698051d85222"
@@ -82,7 +83,11 @@ def test_launch_and_resume_use_only_cursor_cli_and_validate_ids(tmp_path, monkey
     assert DEFAULT_MODE_REGISTRY.for_tmux_name("cu-session") is CURSOR_MODE
     assert resolved == str(binary)
     adapter = adapter_for("cursor")
-    assert adapter.build_new(app, resolved, tmp_path) == ([str(binary)], None)
+    monkeypatch.setattr(cursor_index, "create_chat", lambda _binary, _cwd: CHAT)
+    assert adapter.build_new(app, resolved, tmp_path) == (
+        [str(binary), "--resume", CHAT], None)
+    assert app._prepare_new_session(CURSOR_MODE, tmp_path) == (
+        cursor_index.placeholder_key(CHAT), [str(binary), "--resume", CHAT], None)
     assert cursor_index.command(resolved, CHAT) == [str(binary), "--resume", CHAT]
     with pytest.raises(ValueError):
         cursor_index.command(resolved, "--force")
@@ -92,17 +97,33 @@ def test_launch_and_resume_use_only_cursor_cli_and_validate_ids(tmp_path, monkey
     assert cursor_index.resolve_command("agent") == ""
 
 
+@pytest.mark.skipif(not tmux_ctl.proc_fs_available(), reason="requires the Linux launch path")
+def test_create_chat_accepts_id_from_cli_that_stays_open(tmp_path):
+    binary = tmp_path / "cursor-agent"
+    binary.write_text(f"#!/bin/sh\nprintf '%s\\n' {CHAT}\nexec sleep 30\n")
+    binary.chmod(0o700)
+    assert cursor_index.create_chat(str(binary), tmp_path) == CHAT
+
+
 @pytest.mark.skipif(not tmux_ctl.proc_fs_available(), reason="requires Linux procfs")
-def test_new_pane_ownership_needs_its_own_store_descriptor(tmp_path, monkeypatch):
+@pytest.mark.parametrize("allocated", [False, True])
+def test_new_pane_promotion_uses_exact_identity(tmp_path, monkeypatch, allocated):
     root = tmp_path / ".cursor"
     cwd = tmp_path / "workspace"
     database = make_chat(root, cwd, CHAT)
-    make_chat(root, cwd, OTHER)
+    competing_database = make_chat(root, cwd, OTHER)
+    transcript, = root.glob(f"projects/*/agent-transcripts/{CHAT}/{CHAT}.jsonl")
+    with transcript.open("a") as target:
+        target.write(json.dumps({
+            "role": "assistant",
+            "message": {"content": [{"type": "text", "text": "Saved reply"}]},
+        }) + "\n")
     index = cursor_index.CursorIndex(root)
     index.snapshot = index.scan()
     monkeypatch.setattr(cursor_index, "home", lambda: root)
     project = index.projects()[0]
-    key, name = "__new__-123456-1", "cu-new---123456-1"
+    key = cursor_index.placeholder_key(CHAT) if allocated else "__new__-123456-1"
+    name = "cu-" + key.replace("_", "-")
     marker = orphan_marker.Marker(
         "cursor", key, name, "$4", "%8",
         OuterTmuxIdentity("a" * 64, 4, "%1", "$1", "@1"),
@@ -117,6 +138,23 @@ def test_new_pane_ownership_needs_its_own_store_descriptor(tmp_path, monkeypatch
     app._cursor_index = index
     app._renames = MagicMock()
     app._renames.get.return_value = None
+    app._active_mode_key = "cursor"
+    app._favorites = MagicMock()
+    app._favorites.get_ids.return_value = set()
+    app._with_remote_leases = lambda sessions: sessions
+    app._sessions_pane = SessionsPane(on_select=lambda _session: None, provider_label="Cursor")
+
+    def session_attributes():
+        sessions = app._pane_sessions(project, refresh=False)
+        app._show_mode_sessions(project, sessions)
+        return {
+            row.session.session_id: {
+                attr for attr, _, _ in next(row.render((60,), focus=False).content())
+            }
+            for row in app._sessions_pane._walker
+        }
+
+    assert "live" not in session_attributes()[CHAT]
     app._exact_running_pane = lambda _r: tmux_ctl.PaneIdentity(
         "%8", os.getpid(), name, "$4", "@4", False, 80, 24,
     )
@@ -126,19 +164,50 @@ def test_new_pane_ownership_needs_its_own_store_descriptor(tmp_path, monkeypatch
     app._record_session_lease_result = MagicMock()
     app._ensure_running_session_lease = MagicMock(return_value=True)
 
-    app._resolve_placeholders([project])
-    assert tuple(app._running) == (key,)
-    app._write_orphan_marker.assert_not_called()
-
-    with database.open("rb"):
+    if allocated:
+        # A concurrent chat in the same workspace cannot replace the ID
+        # allocated for this pane, even when procfs denies descriptor access.
+        with competing_database.open("rb+"):
+            app._resolve_placeholders([project])
+        assert tuple(app._running) == (key,)
+        app._write_orphan_marker.assert_not_called()
         app._resolve_placeholders([project])
-    assert tuple(app._running) == (key,)
-
-    with database.open("rb+"):
+    else:
         app._resolve_placeholders([project])
+        assert tuple(app._running) == (key,)
+        app._write_orphan_marker.assert_not_called()
+
+        with database.open("rb"):
+            app._resolve_placeholders([project])
+        assert tuple(app._running) == (key,)
+
+        with database.open("rb+"):
+            app._resolve_placeholders([project])
     assert tuple(app._running) == (CHAT,)
     assert app._running[CHAT].orphan == marker.resolved(CHAT)
+    assert app._running[CHAT].label == "workspace/Test chat"
+    assert not app._running[CHAT].is_placeholder
+    attributes = session_attributes()
+    assert {"live", "status_idle"} <= attributes[CHAT]
+    assert "live" not in attributes[OTHER]
     app._ensure_running_session_lease.assert_called_once()
+    app._running_action_valid = MagicMock(return_value=True)
+    app._running_pane = MagicMock()
+    app._railmux_pane_id = None
+    app._open_session_context_menu = MagicMock()
+    app._on_running_context_menu(app._running_entry(app._running[CHAT], CURSOR_MODE))
+    app._open_session_context_menu.assert_called_once_with(index.snapshot[CHAT])
+
+
+def test_running_all_aligns_titles_with_full_provider_names():
+    running = _Running("session-id", "session", "workspace/Title")
+    labels = [App._running_entry(running, mode, show_agent=True).label
+              for mode in (CODEX_MODE, DEVIN_MODE, CURSOR_MODE)]
+
+    assert labels == ["[Codex]  workspace/Title",
+                      "[Devin]  workspace/Title",
+                      "[Cursor] workspace/Title"]
+    assert App._running_entry(running, CURSOR_MODE).label == "workspace/Title"
 
 
 @pytest.mark.parametrize(

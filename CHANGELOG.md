@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.4.dev2] - 2026-12-12
+
+### Fixed
+
+- Update new Cursor session titles, actions, and running indicators after the
+  first saved turn.
+- Align conversation titles in Running All while keeping full provider names.
+- Give slow agent processes longer to exit after a session deletion is
+  confirmed. The sidebar shows shutdown progress and reports when history
+  was kept because a process was still exiting.
+
 ## [0.5.4.dev1] - 2026-12-12
 
 ### Added
@@ -4139,6 +4150,7 @@ made after 0.2.21.
 - Initial PyPI release under the Railmux name.
 
 [Unreleased]: https://github.com/Rightglow/Railmux/compare/v0.5.3...HEAD
+[0.5.4.dev2]: https://github.com/Rightglow/Railmux/compare/v0.5.4.dev1...v0.5.4.dev2
 [0.5.4.dev1]: https://github.com/Rightglow/Railmux/compare/v0.5.3...v0.5.4.dev1
 [0.5.3]: https://github.com/Rightglow/Railmux/compare/v0.5.2...v0.5.3
 [0.5.0]: https://github.com/Rightglow/Railmux/compare/v0.4.2...v0.5.0

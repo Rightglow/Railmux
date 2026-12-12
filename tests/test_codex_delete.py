@@ -423,7 +423,42 @@ def test_cleanup_aborts_if_displayed_real_pane_cannot_return_home(
     assert statuses[-1][1] == "error"
 
 
-def test_cleanup_waits_for_writer_exit_before_deleting(monkeypatch, tmp_path):
+def test_cleanup_deletes_codex_once_its_slow_writer_exits(monkeypatch):
+    app, statuses, _ = _cleanup_app(monkeypatch, {})
+    tmux = app_mod.tmux_ctl
+    now = 0.0
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    def probe_writer(pid, signal):
+        assert (pid, signal) == (200, 0)
+        if now >= 3.0:
+            raise ProcessLookupError
+
+    monkeypatch.setattr(tmux, "kill_session_identity", lambda _pane: True)
+    monkeypatch.setattr(tmux, "exact_pane_alive", lambda _pane: False)
+    monkeypatch.setattr(tmux.os, "kill", probe_writer)
+    monkeypatch.setattr(tmux.time, "monotonic", lambda: now)
+    monkeypatch.setattr(tmux.time, "sleep", sleep)
+    deleted = []
+
+    def delete(session_id):
+        assert 3.0 <= now < 4.0
+        deleted.append(session_id)
+        return True
+
+    monkeypatch.setattr(app, "_codex_delete", delete)
+    _run_delete(app, _task(
+        tmux_name="cx-abc", pane_identity=_pane("cx-abc"),
+        writer_pids=(200,), session_type="codex"))
+
+    assert deleted == [UUID]
+    assert statuses[-1] == ("Deleted: x", "info")
+
+
+def test_cleanup_keeps_history_if_writer_times_out(monkeypatch, tmp_path):
     jsonl = tmp_path / f"{UUID}.jsonl"
     jsonl.write_text("{}\n")
     running = {UUID: _Running(key=UUID, tmux_name="cc-abc", label="x")}
@@ -431,17 +466,19 @@ def test_cleanup_waits_for_writer_exit_before_deleting(monkeypatch, tmp_path):
     monkeypatch.setattr(
         app_mod.tmux_ctl, "kill_session_identity", lambda _p: True)
     monkeypatch.setattr(app_mod.tmux_ctl, "exact_pane_alive", lambda _p: False)
-    monkeypatch.setattr(app_mod.tmux_ctl, "wait_for_processes_exit",
-                        lambda _pids: False)
+    wait = MagicMock(return_value=False)
+    monkeypatch.setattr(app_mod.tmux_ctl, "wait_for_processes_exit", wait)
 
     _run_delete(app, _task(
         jsonl_path=jsonl, tmux_name="cc-abc", pane_identity=_pane(),
         writer_pids=(100, 200)))
 
     assert jsonl.exists()
+    wait.assert_called_once_with((100, 200), timeout=10.0)
     assert UUID in app._running
     assert refreshed == []
     assert statuses[-1][1] == "error"
+    assert statuses[-1][0].startswith("History kept.")
     assert "shutting down" in statuses[-1][0]
 
 

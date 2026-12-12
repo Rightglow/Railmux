@@ -9,8 +9,10 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import shutil
 import sqlite3
+import subprocess
 from threading import Thread
 import time
 
@@ -48,6 +50,52 @@ def resolve_command(binary: str) -> str:
 
 def valid_chat_id(session_id: str) -> bool:
     return _ID.fullmatch(session_id) is not None
+
+
+def create_chat(binary: str, cwd: Path) -> str:
+    """Read Cursor's allocated ID, even if its CLI lingers after printing it."""
+    output = bytearray()
+    deadline = time.monotonic() + 3.0
+    try:
+        with subprocess.Popen(
+            [binary, "create-chat"], cwd=cwd, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        ) as process:
+            try:
+                assert process.stdout is not None
+                while len(output) < 128 and b"\n" not in output:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not select.select([process.stdout], [], [], remaining)[0]:
+                        break
+                    chunk = os.read(process.stdout.fileno(), 128 - len(output))
+                    if not chunk:
+                        break
+                    output.extend(chunk)
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=0.2)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+    except OSError as exc:
+        raise ValueError("Could not start Cursor Agent to allocate a chat.") from exc
+    session_id = output.decode("ascii", errors="replace").strip()
+    if not valid_chat_id(session_id):
+        raise ValueError("Cursor Agent did not return a valid new chat ID.")
+    return session_id
+
+
+_PLACEHOLDER_PREFIX = "__new__-cursor-"
+
+
+def placeholder_key(session_id: str) -> str:
+    return _PLACEHOLDER_PREFIX + session_id
+
+
+def placeholder_chat_id(key: str) -> str | None:
+    session_id = key.removeprefix(_PLACEHOLDER_PREFIX)
+    return session_id if key.startswith(_PLACEHOLDER_PREFIX) and valid_chat_id(session_id) else None
 
 
 def command(binary: str, session_id: str | None = None) -> list[str]:
