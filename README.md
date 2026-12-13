@@ -128,13 +128,21 @@ railmux ssh your-server
 ```
 
 Run `railmux ssh` to choose a recent host or type an SSH alias, hostname, IP
-address, or `user@host`. Press `Enter` to connect, `Tab` to edit a selection,
-`Del` to forget it, or `Esc` to cancel. If setup fails, edit the address or
-press `Enter` to retry. Supply `HOST` to skip the picker (required in scripts).
+address, or `user@host`. Press `Enter` to connect, `Tab` to edit the address,
+`Del` to forget it, or `Esc` to cancel. Press `F2` to give a host a local
+display name; save an empty name to clear it. Press `F3` to pin or unpin
+a favorite. Starred hosts stay at the top in the order you pinned them.
+The original SSH address stays visible and is always used to connect.
+Supply `HOST` to skip the picker (required in scripts).
 
-Both forms remember the last 20 successful destinations on the client in
-`~/.config/railmux/ssh-hosts.json`. Only the destination is saved, not SSH
-options. Use `~/.ssh/config` aliases for custom ports, keys, or jump hosts.
+Startup shows the destination and four steps: connect, check the environment,
+open the workspace, and show the first screen. In the picker, if setup fails,
+edit the address or press `Enter` to retry.
+
+Both forms remember up to 20 successful destinations, including up to 19
+favorites. Only unstarred hosts age out. The client saves addresses, display
+names and favorites in `~/.config/railmux/ssh-hosts.json`, not SSH options.
+Use `~/.ssh/config` aliases for custom ports, keys, or jump hosts.
 
 The local machine needs an OpenSSH-compatible `ssh` executable on `PATH`;
 Railmux checks this before entering its full-screen display.
@@ -258,6 +266,13 @@ shows the current value. Press `Ctrl-U` in the filter editor to clear it, then
 Long titles end in `…`. The footer rotates shortcuts, starting with those
 most relevant to the focused pane and whether the selected session is live.
 
+With all three sections open, Projects, Sessions, and Running start at
+25%, 50%, and 25% of the sidebar height. If Sessions needs more room,
+it borrows blank rows from Running first, then Projects. Railmux checks
+the fit when sessions load, when you resize, or when you change projects,
+agents or scopes. Moving focus, typing a filter, and routine refreshes
+keep the dividers still. Zoom and collapse take precedence.
+
 The first Button Bar row keeps Help, Quit, and Detach visible. Select **More**
 to reveal a second row with **Mode**, **Layout**, **Search**, and **Options**.
 Select **Less** to collapse it. The `m`, `F8`, `g`, and `o` shortcuts work while
@@ -304,7 +319,27 @@ Each mode remembers its project, filters, sidebar cursor, and scroll position
 when you switch. Press `g` in the sidebar or select **More → Search** to find
 running, recent, and starred sessions across agents. Exact titles rank above
 partial and fuzzy matches, even when a weaker match is running. Use Tab or the view
-button to select All, Running, or Starred. Click the scope beside **Running**
+button to select All, Running, or Starred.
+
+Can't remember a title? Type words from one of your messages. **Search** looks
+through available local user inputs in the background, not assistant replies or
+tool output. For example, `cursor 光标` can find a Cursor chat with an English
+title. Matches below the title and metadata results include a highlighted
+`You:` excerpt. Within input matches, opening prompts come first, then the
+latest prompt, then earlier turns. You can open a result while search continues
+through the remaining sessions in the picker, even beyond 512. The counter
+tracks inputs by session. Up to 80 results are shown; new batches keep your
+selection. This isn't a full archive: Claude includes recent and starred sessions,
+and older turns in long conversations may be omitted.
+
+Press `F3` on a search result to peek at three lines of your saved inputs.
+The matching message comes first, or the latest input for a title match.
+Press `F3` again to hide it. Navigating away closes the peek without loading
+the next conversation. This does not open or resume the session. For full
+saved history, use `Space` in the sidebar.
+Use `/` for the existing pane filter without searching messages.
+
+Click the scope beside **Running**
 or press `a` while Running has focus to toggle between the current CLI and
 all running agents. When all visible rows in **Running → All** belong to
 one project, its name appears once in the header. Set agent visibility in `railmux config` under
@@ -351,7 +386,9 @@ stop those panes and reopen the matching saved chats from Sessions.
 In `railmux ssh`, **Options → Cursor history → Local** lets you scroll each
 pane with the wheel or Page Up and Down. **Native** forwards scrolling to the
 remote terminal. In a focused live pane, click within the current line of
-a recognized Cursor prompt to move the caret. Dragging still selects text.
+a recognized Cursor prompt to move the caret, even if the other pane is
+scrolled back. Dragging still selects text. Cross-line moves and direct
+tmux connections are not covered by this shortcut.
 The Linux preview does not support Cursor IDE chats, cloud chats, or Ask Railmux.
 
 ### Dual-agent layouts
@@ -827,13 +864,14 @@ railmux ssh your-server --ssh-args='-J jump-host -p 2222'
 If Railmux is missing remotely, the client can install the matching version
 into the remote user environment. It never uses `sudo`; when user-site installs
 are blocked, it can offer an isolated private environment. Compatible package
-versions may connect directly, while an incompatible or newer remote version
-produces a guided update prompt. The normal compatibility check waits at most
+versions can connect without an update: press `Enter` when the prompt offers
+that choice. Required setup is always separate. The normal compatibility check waits at most
 60 seconds; after explicit install consent, package download plus handshake may
 use up to 300 seconds and reports timeout separately from an installer exit.
 
 To compare versions after connecting, press `o` in the sidebar, then `↑` and
-`Enter` on the SSH row. Options shows the running workspace version and each
+`Enter` on the SSH row. Options suggests where to update or when to reload
+the interface, then shows the running workspace version and each
 reporting connection's client, remote helper and protocol. Older clients may
 show `unknown`; older helpers may not appear at all. If the helper was updated
 but the workspace is still running an older version, soft quit (`q`, then `s`)

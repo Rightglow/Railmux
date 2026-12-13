@@ -283,6 +283,13 @@ class SessionsPane(ScrollableSidebarPane, urwid.WidgetWrap):
     def sidebar_scope(self) -> str:
         return "All" if self._all_agents else self._provider_label
 
+    @property
+    def layout_context(self) -> tuple[str, str, bool] | None:
+        """Wait for real sessions; a loading placeholder must not lock in empty heights."""
+        if self._loading or self._project is None or not self._sessions:
+            return None
+        return self._provider_label, self._project.encoded_name, self._all_agents
+
     def set_all_agents(self, enabled: bool) -> None:
         enabled = bool(enabled)
         if enabled != self._all_agents:

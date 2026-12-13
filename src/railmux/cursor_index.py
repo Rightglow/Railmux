@@ -22,6 +22,7 @@ _ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 _WORKSPACE_KEY = re.compile(r"[0-9a-f]{32}")
 _WORKSPACE_LINE = re.compile(r"^Workspace Path: (.+)$", re.MULTILINE)
 _USER_QUERY = re.compile(r"<user_query>\s*(.*?)\s*</user_query>", re.DOTALL)
+_WORKING_ROW = re.compile(r" [\u2800-\u28ff]{2} Working(?:\s+[\d.,]+[kKmM]? tokens?)?")
 _MAX_ROW = 1024 * 1024
 _TRANSCRIPT_TAIL = 256 * 1024
 _SCAN_INTERVAL = 5
@@ -50,6 +51,22 @@ def resolve_command(binary: str) -> str:
 
 def valid_chat_id(session_id: str) -> bool:
     return _ID.fullmatch(session_id) is not None
+
+
+def live_pane_status(lines: list[str] | None) -> str | None:
+    """Recognize Cursor's activity row only beside its live prompt and footer."""
+    rows = [line.rstrip() for line in lines or () if line.strip()][-16:]
+    if not rows or not rows[-1].startswith("  /"):
+        return None
+    for index in range(len(rows) - 2, -1, -1):
+        if not rows[index].startswith("  → "):
+            continue
+        if any(_WORKING_ROW.fullmatch(line) for line in rows[max(0, index - 2):index]):
+            return "busy"
+        if rows[index] in ("  → Add a follow-up", "  → Plan, search, build anything"):
+            return "idle"
+        break
+    return None
 
 
 def create_chat(binary: str, cwd: Path) -> str:

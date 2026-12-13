@@ -7,6 +7,8 @@ from collections.abc import Mapping
 from typing import TextIO
 
 
+GRASS_GREEN = "#5faf00"
+DEEP_GRASS_GREEN = "#005200"
 STYLE_RESET = "\033[0m"
 STYLE_ACCENT = "\033[1;32m"
 STYLE_HEADING = "\033[1m"

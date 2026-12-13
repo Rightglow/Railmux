@@ -5,11 +5,14 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
+from queue import Empty
+from threading import Thread
 
 import urwid
 
 from railmux.fuzzy import fuzzy_match, fuzzy_match_positions
 from railmux.models import Project, SessionMeta
+from railmux.prompt_search import HOT_SOURCES, PromptScan, PromptSource, Prompts, load_prompts
 from railmux.session_cache import SessionCache
 from railmux.ui._widgets import ClickableRow
 from railmux.ui.modals import _action_legend, _modal_box
@@ -57,6 +60,7 @@ def _choice_markup(
     terms: tuple[str, ...],
     *,
     active: bool,
+    input_hit: bool = False,
 ) -> list[tuple[str, str]]:
     marker = "›" if active else " "
     title = " ".join(choice.title.split())
@@ -77,6 +81,17 @@ def _choice_markup(
         parts.append((star_attr, "★ "))
     parts.append((dim, "["))
     parts.extend(_highlight_runs(choice.provider, terms, provider_attr, match_attr))
+    if input_hit:
+        # Keep the title ahead of potentially long state and project labels
+        # when the second line is reserved for the matching user input.
+        parts.append((dim, "] "))
+        parts.extend(_highlight_runs(title, terms, base, match_attr))
+        if project:
+            parts.append((dim, " · "))
+            parts.extend(_highlight_runs(project, terms, workspace_attr, match_attr))
+        parts.append((dim, " · "))
+        parts.extend(_highlight_runs(choice.state, terms, state_attr, match_attr))
+        return parts
     parts.append((dim, " · "))
     parts.extend(_highlight_runs(choice.state, terms, state_attr, match_attr))
     parts.append((dim, "] "))
@@ -106,6 +121,11 @@ class SessionChoice:
     state: str
     on_open: Callable[[], None]
     starred: bool = False
+    source: PromptSource | None = None
+
+    def input_terms(self, terms: tuple[str, ...]) -> tuple[str, ...]:
+        fields = (self.provider, self.state, self.project, self.title)
+        return tuple(t for t in terms if not any(t in f.lower() for f in fields))
 
     @property
     def label(self) -> str:
@@ -114,6 +134,15 @@ class SessionChoice:
         star = "★ " if self.starred else ""
         location = f"{project} / " if project else ""
         return f"{star}[{self.provider} · {self.state}] {location}{title}"
+
+
+_RESULT_LIMIT = 80
+_Match = tuple[tuple[int, int, int, int], SessionChoice, str]
+
+
+def _rank(choice: SessionChoice, index: int, priority: int, snippet: str = "") -> _Match:
+    return ((priority, int(choice.identity[0] != "running"), int(not choice.starred), index),
+            choice, snippet)
 
 
 def recent_claude_sessions(
@@ -189,15 +218,30 @@ class _ResultRow(ClickableRow):
         choice: SessionChoice,
         terms: tuple[str, ...],
         on_click: Callable[[], None],
+        snippet: str = "",
+        *,
+        compact: bool = False,
     ) -> None:
         self._choice = choice
         self._terms = terms
-        self._text = urwid.Text(_choice_markup(choice, terms, active=False))
-        self._style = urwid.AttrMap(self._text, "body")
+        self._snippet = snippet
+        self._compact = compact
+        self._text = urwid.Text("", wrap="ellipsis" if snippet or compact else "space")
+        self._detail = urwid.Text("", wrap="ellipsis") if snippet else None
+        body = urwid.Pile([self._text, self._detail]) if self._detail is not None else self._text
+        self._style = urwid.AttrMap(body, "body")
+        self.set_active(False)
         super().__init__(self._style, on_click=on_click)
 
     def set_active(self, active: bool) -> None:
-        self._text.set_text(_choice_markup(self._choice, self._terms, active=active))
+        self._text.set_text(_choice_markup(
+            self._choice, self._terms, active=active, input_hit=self._compact or self._detail is not None,
+        ))
+        if self._detail is not None:
+            dim = "focus" if active else "dim"
+            match = "search_match_focus" if active else "search_match"
+            terms = tuple(t for t in self._terms if t.lower() in self._snippet.lower())
+            self._detail.set_text([(dim, "  You: "), *_highlight_runs(self._snippet, terms, dim, match)])
         self._style.set_attr_map({None: "focus" if active else "body"})
 
 
@@ -215,13 +259,28 @@ class QuickOpen(urwid.WidgetWrap):
         *,
         loading: bool = False,
         commands: Iterable[CommandChoice] = (),
+        loop: urwid.MainLoop | None = None,
     ) -> None:
         self._on_close = on_close
         self._view = 0
         self._choices = tuple(choices)
         self._commands = tuple(commands)
         self._loading = loading
-        self._edit = urwid.Edit(("title", "Search: "))
+        self._loop = loop
+        self._scan: PromptScan | None = None
+        self._prompts: dict[PromptSource, Prompts | None] = {}
+        self._matches: list[_Match] = []
+        self._total = 0
+        self._searching = False
+        self._preview_choice: SessionChoice | None = None
+        self._preview_text = urwid.Text("", wrap="any")
+        self._preview = urwid.BoxAdapter(urwid.Filler(self._preview_text, valign="top"), 3)
+        self._preview_reader: Thread | None = None
+        self._preview_pending: Thread | None = None
+        self._edit = urwid.Edit(("title", "Search: "), wrap="clip")
+        self._target = target_label
+        self._caption = urwid.Text("", wrap="ellipsis")
+        self._compact = False
         self._scope = urwid.Button("", on_press=lambda _button: self._advance())
         self._rows = urwid.SimpleFocusListWalker([])
         self._list = urwid.ListBox(self._rows)
@@ -231,7 +290,7 @@ class QuickOpen(urwid.WidgetWrap):
         self._hint_offset = 0
         self._active_row: _ResultRow | _CommandRow | None = None
         header = urwid.Pile([
-            urwid.Text(("dim", f"Saved sessions open in {target_label}")),
+            self._caption,
             urwid.Columns([
                 self._edit,
                 (12, urwid.AttrMap(self._scope, "scope_chip_all", "focus")),
@@ -242,25 +301,157 @@ class QuickOpen(urwid.WidgetWrap):
         footer = urwid.Pile([
             urwid.AttrMap(urwid.Divider("─"), "pane"),
             _action_legend(
-                [("↑↓", "Move"), ("↵", "Open"), ("Tab", "View"), (">", "Commands"), ("Esc", "Close")],
+                [("↑↓", "Move"), ("↵", "Open"), ("Tab", "View"), ("F3", "Peek"),
+                 (">", "Commands"), ("Esc", "Close")],
                 align="center",
                 separator="  ",
                 wrap="space",
             ),
         ])
-        self._frame = urwid.AttrMap(
-            urwid.Frame(self._list, header=header, footer=footer, focus_part="header"),
-            "body",
-        )
+        self._wide_footer = footer
+        self._short_footer = urwid.Text(("dim", "↵ Open  Tab  F3 Peek  Esc"), align="center", wrap="clip")
+        self._command_footer = urwid.Text(("dim", "↑↓ Move  ↵ Run  Esc Close"), align="center", wrap="clip")
+        self._layout = urwid.Frame(self._list, header=header, footer=footer, focus_part="header")
+        self._frame = urwid.AttrMap(self._layout, "body")
         super().__init__(_modal_box(self._frame, title="Search sessions", pad_x=0))
         urwid.connect_signal(self._edit, "change", lambda _edit, text: self._rebuild(text, new_query=True))
         urwid.connect_signal(self._rows, "modified", self._sync_selection)
         self._rebuild("")
 
+    def render(self, size, focus=False):
+        compact = size[0] < 52
+        if compact != self._compact:
+            self._compact = compact
+            self._set_footer()
+            self._edit.set_caption(("title", "› " if compact else "Search: "))
+            self._set_caption()
+            if not self._command_mode:
+                self._show_matches(self._edit.get_edit_text(), self._selected())
+        return super().render(size, focus)
+
+    def _set_footer(self) -> None:
+        if self._command_mode:
+            self._layout.footer = self._command_footer
+        elif self._preview_choice is None:
+            self._layout.footer = self._short_footer if self._compact else self._wide_footer
+        else:
+            self._layout.footer = urwid.Pile([
+                urwid.Text(("title", "─ Your inputs · F3 Hide"), wrap="clip"),
+                self._preview,
+            ])
+
+    def _hide_preview(self) -> None:
+        if self._preview_choice is not None:
+            self._preview_choice = None
+            self._preview_pending = None
+            self._set_footer()
+
+    def _display_preview(self, prompts: Prompts | None) -> None:
+        choice = self._preview_choice
+        if choice is None:
+            return
+        terms = choice.input_terms(tuple(self._edit.get_edit_text().lower().split()))
+        parts = []
+        rows = prompts.preview(terms) if prompts else ()
+        for label, text in rows:
+            parts.append(("dim", ("\n" if parts else "") + label + ": "))
+            parts.extend(_highlight_runs(text, terms, "body", "search_match"))
+        self._preview_text.set_text(parts or [("dim", "No saved inputs available.")])
+
+    def _toggle_preview(self) -> None:
+        if self._preview_choice is not None:
+            self._hide_preview()
+            return
+        choice = self._selected()
+        if choice is None:
+            return
+        self._preview_choice = choice
+        self._set_footer()
+        source = choice.source
+        if source is None or self._loop is None or source in self._prompts:
+            self._display_preview(self._prompts.get(source) if source else None)
+            return
+        self._preview_text.set_text(("dim", "Reading saved inputs…"))
+        # A title-only hit or a cold result need not have a retained projection.
+        # Serialize explicit reads and never trigger another one on navigation.
+        result: list[Prompts | None] = []
+        reader = Thread(target=lambda: result.append(load_prompts(source, cache=False)),
+                        name="railmux-peek", daemon=True)
+        self._preview_pending = reader
+
+        def poll(loop, _data):
+            if self._preview_pending is not reader or getattr(loop.widget, "top_w", None) is not self:
+                return
+            if self._preview_reader is not None and self._preview_reader.is_alive():
+                loop.set_alarm_in(0.05, poll)
+            elif self._preview_reader is not reader:
+                self._preview_reader = reader
+                reader.start()
+                loop.set_alarm_in(0.05, poll)
+            else:
+                self._preview_pending = self._preview_reader = None
+                self._display_preview(result[0] if result else None)
+
+        self._loop.set_alarm_in(0.05, poll)
+
+    def _set_caption(self, scanned: int = 0) -> None:
+        if self._searching and self._scan:
+            label = f"{self._target} · Inputs {scanned}/{self._scan.total}"
+        else:
+            label = f"Open in {self._target}" if self._compact else f"Saved sessions open in {self._target}"
+        self._caption.set_text(("dim", label))
+
+    def _cancel_scan(self) -> None:
+        self._hide_preview()
+        if self._scan is not None:
+            self._scan.cancelled.set()
+            self._scan = None
+            self._searching = False
+        self._set_caption()
+
     def set_choices(self, choices: Iterable[SessionChoice], *, loading: bool) -> None:
+        self._cancel_scan()
+        self._prompts.clear()
         self._choices = tuple(choices)
         self._loading = loading
         self._rebuild(self._edit.get_edit_text())
+
+    def _poll_prompts(self, loop: urwid.MainLoop, scan: PromptScan) -> None:
+        if self._scan is not scan or getattr(loop.widget, "top_w", None) is not self:
+            scan.cancelled.set()
+            return
+        changed = False
+        previous = self._selected()
+        for _ in range(8):
+            try:
+                result = scan.results.get_nowait()
+            except Empty:
+                break
+            if result is None:
+                self._searching = False
+                self._scan = None
+                self._set_caption()
+                changed = True
+                break
+            self._set_caption(result.scanned)
+            self._prompts.update(result.warm)
+            for index, priority, snippet in result.hits:
+                self._matches.append(_rank(self._choices[index], index, 6 + priority, snippet))
+                self._total += 1
+                changed = True
+        if self._searching:
+            loop.set_alarm_in(0.1, self._poll_prompts, scan)
+        if changed:
+            self._matches.sort(key=lambda item: item[0])
+            # Never silently redirect Enter when a later batch displaces
+            # the selected result beyond the visible limit.
+            if previous is not None:
+                for match in self._matches[_RESULT_LIMIT:]:
+                    if match[1] is previous:
+                        self._matches[_RESULT_LIMIT - 1] = match
+                        break
+            del self._matches[_RESULT_LIMIT:]
+            self._show_matches(self._edit.get_edit_text(), previous)
 
     def _advance(self) -> None:
         if self._command_mode:
@@ -269,8 +460,14 @@ class QuickOpen(urwid.WidgetWrap):
         self._rebuild(self._edit.get_edit_text())
 
     def _rebuild(self, query: str, *, new_query: bool = False) -> None:
-        if query.startswith(">") and self._commands:
-            self._command_mode = True
+        self._cancel_scan()
+        command_mode = bool(query.startswith(">") and self._commands)
+        if command_mode != self._command_mode:
+            self._command_mode = command_mode
+            self._set_footer()
+        if not query.strip() or self._command_mode:
+            self._prompts.clear()
+        if self._command_mode:
             self._hint_offset = 0
             self._scope.set_label("Commands")
             cmd_terms = tuple(query[1:].strip().split())
@@ -291,25 +488,42 @@ class QuickOpen(urwid.WidgetWrap):
             self._sync_selection()
             return
 
-        self._command_mode = False
         self._shown_commands = []
         # Keep manual navigation across async refreshes, but let Enter follow
         # the best match when the user changes the query.
         previous = None if new_query else self._selected()
         self._scope.set_label(self._VIEWS[self._view])
-        matched_pairs: list[tuple[tuple[int, int, int, int], SessionChoice]] = []
+        matched_pairs: list[_Match] = []
         terms = tuple(query.split())
         lower_terms = tuple(t.lower() for t in terms)
         phrase = " ".join(lower_terms)
+        requests = []
+        eligible = 0
         for recency_idx, choice in enumerate(self._choices):
+            if choice.source is not None:
+                eligible += 1
             if self._view == 1 and choice.identity[0] != "running":
                 continue
             if self._view == 2 and not choice.starred:
                 continue
             fields = (choice.provider, choice.state, choice.project, choice.title)
+            snippet = ""
             if not all(any(fuzzy_match(term, field) for field in fields) for term in terms):
-                continue
-            if lower_terms:
+                if choice.source is None:
+                    continue
+                # A provider/project qualifier may narrow a prompt query. Require
+                # literal words in one turn, never fuzzy hits across a long log.
+                required = choice.input_terms(lower_terms)
+                if choice.source not in self._prompts:
+                    requests.append((recency_idx, choice.source, required, eligible <= HOT_SOURCES))
+                    continue
+                prompts = self._prompts[choice.source]
+                hit = prompts.match(required) if prompts else None
+                if hit is None:
+                    continue
+                priority, snippet = hit
+                match_rank = 6 + priority
+            elif lower_terms:
                 title_l = " ".join(choice.title.lower().split())
                 if title_l == phrase:
                     match_rank = 0
@@ -325,32 +539,42 @@ class QuickOpen(urwid.WidgetWrap):
                     match_rank = 5
             else:
                 match_rank = 0
-            rank_key = (
-                match_rank,
-                0 if choice.identity[0] == "running" else 1,
-                0 if choice.starred else 1,
-                recency_idx,
-            )
-            matched_pairs.append((rank_key, choice))
+            matched_pairs.append(_rank(choice, recency_idx, match_rank, snippet))
         if lower_terms:
             matched_pairs.sort(key=lambda item: item[0])
-        total_matches = len(matched_pairs)
-        choices = [choice for _rank, choice in matched_pairs[:80]]
+        self._total = len(matched_pairs)
+        self._matches = matched_pairs[:_RESULT_LIMIT]
+        if requests and self._loop is not None:
+            self._scan = PromptScan(requests)
+            self._searching = True
+            self._set_caption()
+            self._loop.set_alarm_in(0.1, self._poll_prompts, self._scan)
+        self._show_matches(query, previous)
+
+    def _show_matches(self, query: str, previous: SessionChoice | None) -> None:
+        terms = tuple(query.split())
+        choices = [choice for _rank, choice, _snippet in self._matches]
         self._shown = choices
         self._active_row = None
         hint_rows: list[urwid.Widget] = []
         if not query and self._commands:
             hint_rows.append(
-                urwid.Text(("dim", "  Tip: type > to search & run commands (sidebar, layout, mode, options…)"))
+                urwid.Text(("dim", "  > Commands · + inputs" if self._compact else
+                            "  Tip: type > for commands · Search titles and user inputs"))
             )
         self._hint_offset = len(hint_rows)
         result_rows: list[urwid.Widget] = [
-            _ResultRow(choice, terms, partial(self._open, choice))
-            for choice in choices
-        ] or [urwid.Text(("dim", "Loading recent sessions…" if self._loading else "No matching sessions."))]
-        if total_matches > len(choices):
+            _ResultRow(choice, terms, partial(self._open, choice), snippet, compact=self._compact)
+            for _, choice, snippet in self._matches
+        ]
+        if self._searching:
+            result_rows.append(urwid.Text(("dim", "  Searching user inputs…")))
+        elif not result_rows:
+            result_rows.append(urwid.Text(("dim", "Loading recent sessions…" if self._loading else
+                                            "No matching sessions.")))
+        if self._total > len(choices):
             result_rows.append(
-                urwid.Text(("dim", f"  Showing {len(choices)} of {total_matches} — refine query to narrow results"))
+                urwid.Text(("dim", f"  Showing {len(choices)} of {self._total} — refine query to narrow results"))
             )
         self._rows[:] = hint_rows + result_rows
         if previous is not None:
@@ -388,6 +612,7 @@ class QuickOpen(urwid.WidgetWrap):
         return self._shown_commands[index] if 0 <= index < len(self._shown_commands) else None
 
     def _open(self, choice: SessionChoice) -> None:
+        self._cancel_scan()
         self._on_close()
         choice.on_open()
 
@@ -397,6 +622,7 @@ class QuickOpen(urwid.WidgetWrap):
 
     def keypress(self, size, key):
         if key == "esc":
+            self._cancel_scan()
             self._on_close()
         elif key == "enter":
             if self._command_mode:
@@ -409,7 +635,10 @@ class QuickOpen(urwid.WidgetWrap):
                     self._open(choice)
         elif key == "tab":
             self._advance()
+        elif key == "f3":
+            self._toggle_preview()
         elif key in self._MOVEMENT:
+            self._hide_preview()
             width, height = size
             self._list.keypress((max(1, width - 2), max(1, height - 7)), key)
         elif key == "ctrl u":
@@ -417,3 +646,9 @@ class QuickOpen(urwid.WidgetWrap):
         else:
             return super().keypress(size, key)
         return None
+
+    def mouse_event(self, size, event, button, col, row, focus):
+        handled = super().mouse_event(size, event, button, col, row, focus)
+        if self._preview_choice is not self._selected():
+            self._hide_preview()
+        return handled

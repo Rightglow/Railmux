@@ -2528,6 +2528,63 @@ def test_cursor_click_cancels_on_changed_draft_focus_or_expiry():
     assert move.step(screen, view, move.expires) == b""
 
 
+@pytest.mark.parametrize("link_in_editor", [False, True])
+def test_cursor_click_after_typed_space_through_vt_and_wire_with_sibling_history(link_in_editor):
+    from railmux.fast_display_input import LocalTextSelection
+    from railmux.terminal_screen import ScreenProducer
+
+    pytest.importorskip("pyte")
+    producer = ScreenProducer(70, 10)
+    link = "\033]8;;https://example.org\033\\"
+    close = "\033]8;;\033\\"
+    draft = "  → hello 世界 "
+    editor = link + draft + close if link_in_editor else draft
+    producer.feed((
+        f"\033[?25l\033[4;1H{link}other{close}\033[4;21H{editor}"
+        "\033[1;7;48;5;59m \033[0m\033[7;21H  Model · Ask"
+        "\033[8;21H  /example\033[10;21H"
+    ).encode())
+    frame, = ClientScreenUpdateDecoder().feed(encode_update(producer.take_update()))
+    screen = ScreenModel().apply(frame, os.terminal_size((70, 10)))
+    view = LocalHistoryView()
+    lines = tuple(f"line {i}".encode() for i in range(24))
+    view.visible_routes = (
+        HistorySnapshot(1, "%8", 0, 0, 19, 10, lines),
+        HistorySnapshot(1, "%9", 20, 0, 50, 10, lines),
+    )
+    view.wheel(SgrMouseEvent(b"up", 64, 4, 4, True))
+    assert view.pane_is_frozen("%8")
+    press, release = TerminalInputDecoder().feed(b"\033[<0;31;4M\033[<0;31;4m")
+    focus = view.pane_id_at_position(screen.cursor_x, screen.cursor_y)
+    source = view.selection_source(press, screen.rows, focused_pane_id=focus)
+    selection = LocalTextSelection()
+    selection.pointer_event(press, source)
+    action = selection.pointer_event(release, source)
+    for event in action.replay_events:
+        view.pointer_event(event, focus)
+    move = fast_display_client._prompt_click(release, action, source, screen, view, focus)
+    if link_in_editor:
+        assert move == b"" and action.open_target is not None
+        return
+    assert (move.prompt.position, move.prompt.target) == (9, 6)
+    assert move.step(screen, view, move.due) == b"\033[D"
+    assert view.pane_is_frozen("%8")
+    view.wheel(SgrMouseEvent(b"up", 64, 31, 4, True))
+    assert view.pane_is_frozen("%9")
+    assert move.step(screen, view, move.due) == b""
+    assert fast_display_client._prompt_click(release, action, source, screen, view, focus) == b""
+
+
+def test_cursor_trailing_space_movement_survives_caret_redraw():
+    move, screen, view = _cursor_click(text="hello  ", caret=7, click=4)
+    assert move.step(screen, view, move.due) == b"\033[D"
+    _, refreshed, _ = _cursor_click(text="hello  ", caret=6, click=4)
+    assert move.step(refreshed, view, move.due) == b"\033[D"
+    _, refreshed, _ = _cursor_click(text="hello  ", caret=5, click=4)
+    assert move.step(refreshed, view, move.due) == b"\033[D"
+    assert move.step(refreshed, view, move.due) == b""
+
+
 @pytest.mark.parametrize("options", [
     {"text": "Add a follow-up", "caret": 0}, {"text": "[Image #1]", "caret": 3},
     {"visible": True}, {"footer": "  unrelated output"}, {"focus": "%8"},

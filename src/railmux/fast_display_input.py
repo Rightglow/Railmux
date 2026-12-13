@@ -888,9 +888,13 @@ def cursor_prompt(source: SelectionSource, event: SgrMouseEvent) -> CursorPrompt
     # terminal_screen._style serializes attributes before colours. Match the
     # reverse *attribute*, never palette index 7. Reject a selection or chip.
     if b"\033]8;" in raw:
-        return None
+        # A sibling pane can have a hyperlink on the same physical row.
+        # Never count its OSC payload as visible columns.
+        if any(_pane_rows(source, start=y, end=y + 1)[1][0]):
+            return None
+        raw = _OSC8_LINK_RE.sub(b"", raw)
     carets = []
-    for style in re.finditer(rb"\x1b\[0;7;(?:39|38;)[\d;]*m([^\x1b]*)", raw):
+    for style in re.finditer(rb"\x1b\[0;(?:[1-5];)*7;(?:39|38;)[\d;]*m([^\x1b]*)", raw):
         before = _SGR_STYLE_RE.sub(b"", raw[:style.start()]).decode("utf-8", "replace")
         col = sum(_display_width(ch) for ch in before) - source.row_x_offset
         if 0 <= col < route.width:
@@ -927,8 +931,10 @@ def cursor_prompt(source: SelectionSource, event: SgrMouseEvent) -> CursorPrompt
     )):
         return None
     row = cells[local]
-    end = sum(_display_width(ch) for ch in lines[local])
-    if carets[0] > end or row[carets[0]] is None:
+    # rstrip cannot distinguish a typed trailing space from editor padding.
+    # The reverse cell proves the draft extends at least as far as the caret.
+    end = max(carets[0], sum(_display_width(ch) for ch in lines[local]))
+    if row[carets[0]] is None:
         return None
     # A CJK continuation cell is part of the same logical character.
     if row[x] is None:

@@ -6,6 +6,11 @@ from collections.abc import Callable, Sequence
 import urwid
 
 from railmux.ui._widgets import ScrollableSidebarPane
+from railmux.ui.running_pane import RunningSessionsPane
+from railmux.ui.sessions_pane import SessionsPane
+
+
+DEFAULT_SIDEBAR_WEIGHTS = (2, 4, 2)
 
 
 def _truncate_title(title: str, maxcol: int) -> str:
@@ -190,11 +195,50 @@ class SidebarSection(urwid.WidgetWrap):
 
 
 class StableWeightedPile(urwid.Pile):
-    """A weighted Pile whose row rounding never depends on focus position."""
+    """Keep the same section boundaries for rendering, clicks and wheel events."""
 
     def __init__(self, widget_list, focus_item=None) -> None:
         super().__init__(widget_list, focus_item=focus_item)
         self._bottom_row_debt = 0
+        self._fit_key: tuple | None = None
+        self._fitted_heights: tuple[int, ...] = ()
+
+    def _fit_sessions(self, width: int, heights: list[int]) -> None:
+        """Lend only blank rows to overflowing Sessions at a layout boundary."""
+        sections = [section for section, _ in self.contents]
+        if not all(isinstance(section, SidebarSection) for section in sections):
+            return
+        projects, sessions, running = (section.pane for section in sections)
+        if not isinstance(sessions, SessionsPane) or not isinstance(running, RunningSessionsPane):
+            return
+        context = sessions.layout_context
+        if context is None:
+            self._fit_key = None
+            return
+        # Do not key on row identities, counts, live status, focus or filter text.
+        # These change during polling and navigation, sometimes between clicks.
+        key = (width, tuple(heights), context, running.sidebar_scope)
+        if key == self._fit_key:
+            heights[:] = self._fitted_heights
+            return
+
+        # Each section pays for its own title. Leave at least four rows
+        # including that title, and never take space occupied by controls.
+        demand = 1 + sessions.content_rows(width, sum(heights) - 1)
+        # Prefer Running so the top of Sessions stays put for small deficits.
+        for index, donor in ((2, running), (0, projects)):
+            needed = demand - heights[1]
+            if needed <= 0:
+                break
+            available = heights[index]
+            if available <= 4:
+                continue
+            occupied = 1 + donor.content_rows(width, available - 1)
+            take = min(needed, available - max(4, occupied))
+            heights[index] -= take
+            heights[1] += take
+        self._fit_key = key
+        self._fitted_heights = tuple(heights)
 
     def set_bottom_row_debt(self, rows: int) -> None:
         """Charge temporary footer growth to the bottom section first."""
@@ -237,6 +281,12 @@ class StableWeightedPile(urwid.Pile):
             heights[idx] = rows
             remaining -= rows
             remaining_weight -= weight
+        # A collapsed/zoomed section or custom weights always take precedence.
+        # Fit before subtracting transient footer growth, never in response to it.
+        if not fixed_rows and tuple(weight for _, weight in weights) == DEFAULT_SIDEBAR_WEIGHTS:
+            self._fit_sessions(maxcol, heights)
+        else:
+            self._fit_key = None
         # Pay the footer's extra rows from the lowest expanded section first.
         debt = self._bottom_row_debt
         for idx, _weight in reversed(weights):

@@ -196,7 +196,20 @@ def test_options_display_only_live_ssh_versions_and_refresh_on_reopen(tmp_path, 
     assert f"Workspace     {__version__}" in text
     assert "Client        1.2.3" in text and "Remote helper 1.2.4" in text
     assert "Client        unknown" in text and "9.9.9" not in text
-    assert "Features may differ" in text and "Soft quit" in text
+    assert "Mixed versions" in text and "Soft quit" not in text
+    assert "connecting computer" in text
+    clients[:] = clients[:1]
+    app._open_options_modal()
+    modal = app._open_full_sidebar_modal.call_args.args[0]
+    _click_option(modal, size, "SSH · 1 connected")
+    text = _option_text(modal, size)
+    assert "Soft quit" in text and "agents keep running" in text
+    metadata["@railmux_ssh_10_101"] = f"{__version__} {__version__} 19"
+    app._open_options_modal()
+    modal = app._open_full_sidebar_modal.call_args.args[0]
+    _click_option(modal, size, "SSH · 1 connected")
+    text = _option_text(modal, size)
+    assert "Versions match" in text and "Soft quit" not in text
     clients.clear()
     app._open_options_modal()
     modal = app._open_full_sidebar_modal.call_args.args[0]

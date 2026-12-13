@@ -7,6 +7,7 @@ import select
 import shutil
 import signal
 import sys
+import unicodedata
 from collections.abc import Sequence
 
 
@@ -15,6 +16,17 @@ _RESET = "\033[0m"
 _ACCENT = "\033[1;38;5;70m"
 _HEADING = "\033[1;37m"
 _MUTED = "\033[38;5;244m"
+
+SSH_STAGES = (
+    "Connecting to remote host…",
+    "Checking Railmux versions…",
+    "Attaching to workspace…",
+    "Waiting for the first frame…",
+)
+
+
+def _cells(text: str) -> int:
+    return sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in text)
 
 
 def _centered_surface(
@@ -26,7 +38,7 @@ def _centered_surface(
     top = max(0, (height - len(rows)) // 2)
     rendered = [""] * top
     for style, text in rows:
-        left = max(0, (width - len(text)) // 2)
+        left = max(0, (width - _cells(text)) // 2)
         rendered.append(f"{' ' * left}{style}{text}{_RESET}")
     return _CLEAR + "\n".join(rendered) + "\n"
 
@@ -71,6 +83,21 @@ def render_startup_surface(
         width,
         height,
     )
+
+
+def render_ssh_startup_surface(width: int, height: int, host: str, stage: int) -> str:
+    """Show real initial handshake milestones, without timers or extra probes."""
+    if _cells(host) > width - 4:
+        # Keep both user and host suffix visible on narrow screens.
+        keep = max(1, (width - 5) // (2 if host.isascii() else 4))
+        host = host[:keep] + "…" + host[-keep:]
+    rows = [(_ACCENT, "RAILMUX  ·  SSH"), (_HEADING, host), ("", "")]
+    for i, title in enumerate(("Connect", "Check environment", "Open workspace", "Show first screen")):
+        marker = "✓" if i < stage else "●" if i == stage else "○"
+        style = _ACCENT if i == stage else _MUTED
+        rows.append((style, f"{marker}  {title:<18}"))
+    rows.extend([("", ""), (_HEADING, f"{stage + 1}/{len(SSH_STAGES)}  {SSH_STAGES[stage]}")])
+    return _centered_surface(rows, width, height)
 
 
 def _terminal_size() -> tuple[int, int]:

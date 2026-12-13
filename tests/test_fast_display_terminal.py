@@ -683,6 +683,45 @@ def test_terminal_surface_composites_live_rows_then_multiple_frozen_panes():
     assert rendered.endswith(b"\033[?25h")
 
 
+def test_terminal_surface_restores_latest_rows_without_erasing_the_sidebar():
+    stream = io.BytesIO()
+    surface = TerminalSurface(stream)
+    model = ScreenModel()
+    size = os.terminal_size((40, 5))
+    screen = model.apply(_keyframe(width=40, height=5), size)
+    target = HistorySnapshot(1, "%8", 12, 1, 12, 2, ())
+    other = HistorySnapshot(1, "%9", 25, 1, 12, 2, ())
+    surviving = ((other, (b"other-1", b"other-2")),)
+    history = ((target, (b"old-1", b"old-2")),) + surviving
+    surface.paint(screen, history)
+    patch = ScreenUpdate(UpdateKind.PATCH, 2, 40, 5, 14, 2, True, (
+        (1, b"row-1       current"), (2, b"row-2       new"),
+    ))
+    latest = model.apply(patch, size)
+    surface.paint(latest, history)
+    before = stream.tell()
+
+    surface.paint_overlays(latest, surviving, restore_live=True)
+
+    restore = stream.getvalue()[before:]
+    assert b"\033[2J" not in restore and b"\033[2K" not in restore
+    assert b"\033[2;13H\033[12X\033[2;1Hrow-1       current" in restore
+    assert b"\033[3;13H\033[12X\033[3;1Hrow-2       new" in restore
+    assert b"row-0" not in restore and b"row-4" not in restore
+    assert b"\033[2;26H\033[12Xother-1" in restore
+    assert b"\033[3;26H\033[12Xother-2" in restore
+    assert b"old-1" not in restore and b"old-2" not in restore
+    assert restore.endswith(b"\033[3;15H\033[?25h")
+
+    # A newer, unpainted frame is not safe for rectangle-only restoration.
+    newer = model.apply(ScreenUpdate(UpdateKind.PATCH, 3, 40, 5, 14, 2, True,
+                                     ((0, b"new sidebar"),)), size)
+    before = stream.tell()
+    surface.paint_overlays(newer, (), restore_live=True)
+    repaint = stream.getvalue()[before:]
+    assert b"\033[2Knew sidebar" in repaint and b"\033[2Krow-4" in repaint
+
+
 def test_terminal_surface_hides_cursor_covered_by_a_frozen_pane():
     screen = ScreenModel().apply(
         ClientScreenUpdateDecoder().feed(encode_update(_keyframe(width=12, height=3)))[

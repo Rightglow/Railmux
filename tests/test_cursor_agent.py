@@ -407,6 +407,76 @@ def test_running_all_aligns_titles_with_full_provider_names():
     assert App._running_entry(running, CURSOR_MODE).label == "workspace/Title"
 
 
+def test_cursor_panes_share_live_working_status_and_unread_transition(tmp_path, monkeypatch):
+    root = tmp_path / ".cursor"
+    cwd = tmp_path / "workspace"
+    make_chat(root, cwd, CHAT)
+    transcript, = root.glob(f"projects/*/agent-transcripts/{CHAT}/{CHAT}.jsonl")
+    with transcript.open("a") as target:
+        target.write(json.dumps({
+            "role": "assistant", "message": {"content": [{"type": "text", "text": "Saved reply"}]},
+        }) + "\n")
+    index = cursor_index.CursorIndex(root)
+    index.snapshot = index.scan()
+    meta = index.snapshot[CHAT]
+    assert meta.status == "idle"
+    tmux_name = "cu-new---123456-1"
+    marker = orphan_marker.Marker(
+        "cursor", "__new__-123456-1", tmux_name, "$4", "%8",
+        OuterTmuxIdentity("a" * 64, 4, "%1", "$1", "@1"),
+        cwd, time.time(), "b" * 32, "resolved", CHAT,
+    )
+    running = _Running(CHAT, tmux_name, "workspace/Test chat", meta.project,
+                       session_type="cursor", orphan=marker)
+    output = [" ⠠⠜ Working", "Previous output", "More output", "Saved reply", ""]
+    footer = ["  → Add a follow-up", "", "", "  Test model", "  /work/project"]
+    capture = MagicMock(return_value=output + [" ⠀⠞ Working  1.15k tokens", ""] + footer)
+    monkeypatch.setattr(tmux_ctl, "capture_pane_visible", capture)
+    app = App.__new__(App)
+    app._running = {CHAT: running}
+    app._cursor_index = index
+    app._active_mode_key = "cursor"
+    app._renames = MagicMock()
+    app._renames.get.return_value = None
+    app._with_remote_leases = lambda sessions: sessions
+    app._ensure_running_session_lease = MagicMock(return_value=True)
+    app._record_session_lease_result = MagicMock()
+    app._last_live_status = {}
+    app._unread_finished = set()
+    for method in ("_maybe_resort_running", "_render_running_pane", "_sidebar_is_hidden",
+                   "_apply_tmux_bar", "_sync_pane_headers"):
+        monkeypatch.setattr(app, method, MagicMock())
+
+    def check(expected):
+        app._update_running_pane()
+        sessions = app._pane_sessions(meta.project, refresh=False)
+        assert [session.status for session in sessions] == [expected]
+        assert app._running_entry(running, CURSOR_MODE).status == expected
+
+    check("busy")
+    capture.assert_called_once_with(marker.tmux_pane_id)
+    capture.return_value = output + footer  # old Working text is not live activity
+    app._cursor_status_probe_cache.clear()
+    check("done")
+    app._mark_running_seen(tmux_name)
+    check("idle")
+    assert capture.call_count == 2
+
+
+def test_cursor_live_probe_does_not_bind_or_unblock_placeholders(monkeypatch):
+    app = App.__new__(App)
+    running = _Running("__new__-1", "cu-new", "New", session_type="cursor")
+    capture = MagicMock(return_value=[" ⠠⠜ Working", "  → draft", "  Model", "  /work"])
+    monkeypatch.setattr(tmux_ctl, "capture_pane_visible", capture)
+    app._update_unindexed_status(running, "cursor", None)
+    assert running.status == "busy" and running.logical_session_id is None
+    running.status = "blocked"
+    app._update_unindexed_status(running, "cursor", None)
+    assert running.status == "blocked"
+    assert cursor_index.live_pane_status([" ⠠⠜ Working", "  → draft"]) is None
+    assert cursor_index.live_pane_status(["Working", "  → draft", "  Model", "  /work"]) is None
+
+
 @pytest.mark.parametrize(
     ("history_size", "alternate", "policy", "writer", "saved"), [
         (0, True, "local", None, True),

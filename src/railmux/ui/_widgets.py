@@ -52,6 +52,16 @@ class ScrollableSidebarPane:
     def _wheel_border_columns(self) -> int:
         return 2  # LineBox left and right borders
 
+    def content_rows(self, width: int, limit: int) -> int:
+        """Measure fixed controls and at most one screen of unfocused list rows."""
+        columns = max(1, width - self._wheel_border_columns())
+        rows = self._wheel_chrome_rows()
+        for widget in self._listbox.body:
+            if rows >= limit:
+                break
+            rows += widget.rows((columns,), focus=False)
+        return min(rows, limit)
+
     def mouse_event(self, size, event, button, col, row, focus):
         if event == "mouse press" and button in (4, 5):
             if len(size) >= 2:

@@ -31,7 +31,6 @@ from typing import BinaryIO, Optional, Sequence, TextIO
 
 from railmux import __version__, image_paste, local_clipboard, local_open
 from railmux.terminal_status import (
-    STYLE_ACCENT,
     STYLE_HEADING,
     STYLE_MUTED,
     STYLE_PROMPT,
@@ -103,12 +102,12 @@ from railmux.fast_display_protocol import (
     encode_path_open_request,
     encode_resize,
 )
-from railmux.pane_surface import render_startup_surface
+from railmux.pane_surface import SSH_STAGES, render_ssh_startup_surface, render_startup_surface
 from railmux.provider_paths import running_in_windows_wrapper
 from railmux.ssh_compat import CompatibilityFacts, decide as decide_compatibility
 from railmux.ssh_args import AppendSshArgument, ExtendSshArguments
 from railmux.ssh_display_diagnostics import SshDisplayRecorder, SshDisplayStats
-from railmux.ssh_picker import choose_host, remember_host
+from railmux.ssh_picker import choose_host, remember_host, valid_destination
 from railmux.ssh_preflight import (
     LOCAL_ESCAPE,
     REMOTE_HELLO_TIMEOUT as _REMOTE_HELLO_TIMEOUT,
@@ -699,6 +698,7 @@ class TerminalSurface:
         mouse: bool = True,
         mouse_hover: bool = True,
         synchronized_output: bool = False,
+        startup_host: str | None = None,
     ) -> None:
         self.stream = stream
         self.mouse = mouse
@@ -731,6 +731,7 @@ class TerminalSurface:
         self._reconnect_status_screen: AppliedScreen | None = None
         self._awaiting_reconnect_frame = False
         self._startup_detail: str | None = None
+        self._startup_host = startup_host if valid_destination(startup_host) else "Remote host"
         self._local_status_text: str | None = None
         self._local_status_level = "info"
         self._local_status_bounds: tuple[int, int, int] | None = None
@@ -850,14 +851,13 @@ class TerminalSurface:
         ):
             return
         self.start(interactive=False)
-        self.stream.write(
-            render_startup_surface(
-                size.columns,
-                size.lines,
-                detail,
-            ).encode("utf-8")
-        )
-        self.stream.flush()
+        if detail in SSH_STAGES:
+            screen = render_ssh_startup_surface(
+                size.columns, size.lines, self._startup_host, SSH_STAGES.index(detail),
+            )
+        else:
+            screen = render_startup_surface(size.columns, size.lines, detail)
+        self._write_frame([screen.encode("utf-8")])
         self.interaction_active = False
         self._startup_detail = detail
 
@@ -1380,22 +1380,54 @@ class TerminalSurface:
         self._write_frame(rendered)
         return bool(enabled_modes & TerminalMode.FOCUS_EVENTS)
 
+    def _append_history_restore(
+        self,
+        rendered: list[bytes],
+        screen: AppliedScreen,
+        overlays: tuple[tuple[HistorySnapshot, tuple[bytes, ...]], ...],
+        projection_top: int,
+        visible_height: int,
+    ) -> None:
+        """Restore live rows only where a painted history rectangle disappeared."""
+        remaining = {(item.x, item.y, item.width, item.height) for item, _ in overlays}
+        rows: dict[int, list[HistorySnapshot]] = {}
+        for item, _ in self._last_overlays:
+            if (item.x, item.y, item.width, item.height) in remaining:
+                continue
+            start = max(item.y, projection_top)
+            end = min(item.y + item.height, projection_top + visible_height)
+            for row in range(start, end):
+                rows.setdefault(row, []).append(item)
+        # Live rows omit trailing blanks. Erase just the old rectangles, then
+        # restore each intersecting row once without blanking the sidebar.
+        for row, rectangles in sorted(rows.items()):
+            physical_row = row - projection_top + 1
+            for item in rectangles:
+                rendered.append(f"\033[{physical_row};{item.x + 1}H\033[{item.width}X".encode())
+            rendered.extend((f"\033[{physical_row};1H".encode(), screen.rows[row]))
+
     def paint_overlays(
         self,
         screen: AppliedScreen,
         overlays: tuple[tuple[HistorySnapshot, tuple[bytes, ...]], ...],
         selection: tuple[SelectionSegment, ...] = (),
-    ) -> None:
+        *,
+        restore_live: bool = False,
+    ) -> bool:
+        if restore_live and (self.screen_held() or self._screen_update_held or self._last_screen is not screen):
+            return self.paint(full_repaint(screen, clear=False), overlays, selection)
         if self.screen_held():
-            return
+            return False
         if self._screen_update_held:
-            self.paint(screen, overlays, selection)
-            return
+            return self.paint(screen, overlays, selection)
         self.start()
         self._last_screen = screen
-        self._last_overlays = overlays
         projection_top, visible_height = self._projection(screen.height)
         rendered: list[bytes] = [b"\033[?7l"]
+        if restore_live:
+            rendered.append(b"\033[0m")
+            self._append_history_restore(rendered, screen, overlays, projection_top, visible_height)
+        self._last_overlays = overlays
         self._append_overlay_rows(
             rendered,
             overlays,
@@ -1418,6 +1450,7 @@ class TerminalSurface:
             visible_height=visible_height,
         )
         self._write_frame(rendered)
+        return False
 
     def paint_changed_rows(
         self,
@@ -1759,6 +1792,9 @@ def remote_config_help(destination: str, *, tmux: bool = False) -> str:
     )
 
 
+STYLE_ACCENT = "\033[1;38;5;70m"  # xterm equivalent of the sidebar's #5faf00
+
+
 def _render_setup_card(
     title: str,
     rows: Sequence[tuple[str, str]],
@@ -1775,7 +1811,13 @@ def _render_setup_card(
         cols = os.get_terminal_size(stream.fileno()).columns
     except (AttributeError, OSError, ValueError):
         cols = 72
-    width = max(40, min(68, cols - 4))
+    width = min(68, cols - 4)
+    if width < max(36, len(title) + 6):
+        print(styled(title, STYLE_ACCENT, stream=stream), file=stream)
+        for label, value in rows:
+            print(f"{label}: {value}", file=stream)
+        print(detail, file=stream, flush=True)
+        return
     inner = width - 4  # "│ " + " │"
     bar = "─" * max(1, width - len(title) - 5)
     top = f"╭─ {styled(title, STYLE_ACCENT, stream=stream)} {styled(bar + '╮', STYLE_MUTED, stream=stream)}"
@@ -1792,12 +1834,13 @@ def _render_setup_card(
     print(_line(0, ""), file=stream)
     for label, value in rows:
         lbl = f"{label:<9}"
-        val = value[: max(1, inner - len(lbl) - 1)]
-        formatted = (
-            f"{styled(lbl, STYLE_MUTED, stream=stream)} "
-            f"{styled(val, STYLE_HEADING, stream=stream)}"
-        )
-        print(_line(len(lbl) + 1 + len(val), formatted), file=stream)
+        for val in textwrap.wrap(value, width=inner - len(lbl) - 1) or [""]:
+            formatted = (
+                f"{styled(lbl, STYLE_MUTED, stream=stream)} "
+                f"{styled(val, STYLE_HEADING, stream=stream)}"
+            )
+            print(_line(len(lbl) + 1 + len(val), formatted), file=stream)
+            lbl = " " * len(lbl)
     if detail.strip():
         print(_line(0, ""), file=stream)
         for wrapped in textwrap.wrap(detail.strip(), width=inner) or [""]:
@@ -1913,6 +1956,7 @@ def _confirm_remote_install(
     *,
     before_interaction: Callable[[], None] | None = None,
     remote_version: str | None = None,
+    optional: bool = False,
 ) -> bool:
     if before_interaction is not None:
         before_interaction()
@@ -1921,14 +1965,20 @@ def _confirm_remote_install(
         if remote_version else f"install {version}"
     )
     _render_setup_card(
-        "Railmux SSH · Remote Update",
+        "Railmux SSH · Optional update" if optional else "Railmux SSH · Remote setup",
         (
             ("Host", args.destination),
             ("Version", version_row),
-            ("Target", "remote user environment (pip --user)"),
+            ("Target", "Existing Railmux environment or your user account"),
         ),
-        reason,
+        ("You can connect now. Update for the latest features. Running agents stay open."
+         if optional else reason),
     )
+    if optional:
+        return _confirm(
+            f"Update Railmux on {args.destination} from {remote_version} to {version}? "
+            "Enter connects without updating."
+        )
     return _confirm(
         f"{reason} Install Railmux {version} with SSH support into "
         f"the remote user environment on {args.destination}?"
@@ -2196,7 +2246,7 @@ def _finish_remote_attach(
 ) -> subprocess.Popen:
     """Complete the cooked-mode attach handshake and one consented takeover."""
     if on_stage is not None:
-        on_stage("Attaching to workspace…")
+        on_stage(SSH_STAGES[2])
     try:
         _send_start(process, hello)
         if hello is not None:
@@ -2270,7 +2320,7 @@ def prepare_remote_process(
             before_interaction()
 
     if on_stage is not None:
-        on_stage("Connecting to remote host…")
+        on_stage(SSH_STAGES[0])
     remote_args = _remote_server_args(
         session=args.session,
         width=current_size.columns,
@@ -2320,6 +2370,8 @@ def prepare_remote_process(
         raise ProbeError(remote_windows_install_help(args.destination, __version__))
     install_version = __version__
     install_reason: str | None = None
+    if on_stage is not None and startup.kind in (RemoteStartKind.HELLO, RemoteStartKind.MISSING):
+        on_stage(SSH_STAGES[1])
     if startup.kind is RemoteStartKind.MISSING:
         install_reason = "Railmux is not installed or discoverable remotely."
     elif startup.kind is RemoteStartKind.TIMEOUT:
@@ -2343,8 +2395,6 @@ def prepare_remote_process(
         if not hello.tmux and hello.tmux_configured:
             _stop_unstarted_remote(process)
             raise ProbeError(remote_config_help(args.destination, tmux=True))
-        if on_stage is not None:
-            on_stage("Checking Railmux versions…")
         facts = CompatibilityFacts(
             local_version=__version__,
             local_protocol=PROTOCOL_VERSION,
@@ -2358,6 +2408,7 @@ def prepare_remote_process(
             decision = decide_compatibility(facts, consents)
             if decision.action == "prompt" and decision.prompt == "local_upgrade":
                 reveal_terminal()
+                optional = hello.protocol == PROTOCOL_VERSION and hello.ready and hello.tmux
                 _render_setup_card(
                     "Railmux SSH · Local Update",
                     (
@@ -2365,10 +2416,11 @@ def prepare_remote_process(
                         ("Version", f"{__version__}  →  {hello.version}"),
                         ("Target", "local Railmux installation"),
                     ),
-                    decision.reason or "",
+                    "Enter connects without updating." if optional else decision.reason or "",
                 )
                 consents["local_upgrade"] = _confirm(
                     f"{decision.reason} Upgrade local Railmux to {hello.version}?"
+                    + (" Enter connects without updating." if optional and not stream_is_tty(sys.stderr) else "")
                 )
                 continue
             if decision.action == "upgrade_local":
@@ -2381,6 +2433,10 @@ def prepare_remote_process(
                 assert decision.reason is not None
                 assert decision.install_version is not None
                 if _remote_uses_windows_runtime(args, hello):
+                    if decision.optional:
+                        # A compatible managed installation needs no POSIX installer.
+                        consents["remote_install"] = False
+                        continue
                     _stop_unstarted_remote(process)
                     raise ProbeError(
                         f"{decision.reason}\n"
@@ -2392,6 +2448,7 @@ def prepare_remote_process(
                     decision.install_version,
                     before_interaction=before_interaction,
                     remote_version=hello.version,
+                    optional=decision.optional,
                 )
                 continue
             if decision.action == "tmux_missing":
@@ -2648,10 +2705,12 @@ class _CursorMove:
     due: float
     expires: float
     sent: int = 0
+    last_rows: tuple[bytes, ...] | None = None
+    last_position: int = 0
 
     def step(self, screen: AppliedScreen, history: LocalHistoryView, now: float) -> bytes | None:
         """One arrow, None to wait for progress, or empty bytes to stop."""
-        if now >= self.expires or history.active or screen.cursor_visible:
+        if now >= self.expires or history.pane_is_frozen(self.route.pane_id) or screen.cursor_visible:
             return b""
         focused = history.pane_id_at_position(screen.cursor_x, screen.cursor_y)
         source = history.selection_source(self.click, screen.rows, focused_pane_id=focused)
@@ -2659,12 +2718,17 @@ class _CursorMove:
                 or source.route.route_generation != self.route.route_generation
                 or not history._same_geometry(self.route, source.route)):
             return b""
-        current = cursor_prompt(source, self.click)
-        if current is None or current.text != self.prompt.text or current.target != self.prompt.target:
-            return b""
+        # Reuse only the immutable frame's caret. Focus and route ownership
+        # above must still be checked on every key, even on a stalled link.
+        if screen.rows is not self.last_rows:
+            current = cursor_prompt(source, self.click)
+            if current is None or current.text != self.prompt.text or current.target != self.prompt.target:
+                return b""
+            self.last_rows = screen.rows
+            self.last_position = current.position
         distance = self.prompt.target - self.prompt.position
         direction = 1 if distance > 0 else -1
-        progress = direction * (current.position - self.prompt.position)
+        progress = direction * (self.last_position - self.prompt.position)
         if not 0 <= progress <= self.sent or self.sent >= abs(distance):
             return b""
         # Bound outstanding arrows even when the display stalls. Never catch
@@ -2692,8 +2756,8 @@ def _prompt_click(
         or selection_action.copy_data is not None
         or len(selection_action.replay_events) != 2
         or latest_screen is None
-        or history.active
         or selection_source is None
+        or history.pane_is_frozen(selection_source.route.pane_id)
     ):
         return b""
     route = selection_source.route
@@ -2706,6 +2770,8 @@ def _prompt_click(
         if prompt and prompt.position != prompt.target:
             now = time.monotonic()
             return _CursorMove(event, route, prompt, now, now + 2.5)
+    if history.active:
+        return b""
     pane_cells, _links = _pane_rows(selection_source)
     return devin_input_cursor_keys(
         pane_cells,
@@ -2754,8 +2820,9 @@ def run(
         mouse=not args.no_mouse,
         mouse_hover=not termux_touch,
         synchronized_output=_use_local_synchronized_output(),
+        startup_host=args.destination,
     )
-    surface.show_startup(current_size, "Connecting to remote host…")
+    surface.show_startup(current_size, SSH_STAGES[0])
     try:
         process = prepare_remote_process(
             args,
@@ -2774,7 +2841,7 @@ def run(
         recorder.finish("startup_failed", SshDisplayStats())
         raise
     recorder.mark_attached()
-    surface.show_startup(current_size, "Waiting for the first frame…")
+    surface.show_startup(current_size, SSH_STAGES[3])
     local_size = current_size
     decoder = ServerMessageDecoder()
     model = ScreenModel()
@@ -2993,11 +3060,14 @@ def run(
                 first_history_request_at = None
                 history_paint.discard()
                 if latest_screen is not None:
-                    focus_started = surface.paint(
-                        full_repaint(latest_screen, clear=False),
-                        overlays,
-                        selection.segments(),
-                    )
+                    if action.refresh_routes:
+                        focus_started = surface.paint(
+                            full_repaint(latest_screen, clear=False), overlays, selection.segments(),
+                        )
+                    else:
+                        focus_started = surface.paint_overlays(
+                            latest_screen, overlays, selection.segments(), restore_live=True,
+                        )
                     if focus_started:
                         send_protocol_frame(encode_input(b"\033[I"))
             elif action.render_history:

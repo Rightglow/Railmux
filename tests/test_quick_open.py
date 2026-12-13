@@ -1,9 +1,16 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
+import threading
 from unittest.mock import Mock
 
+import pytest
+import urwid
+
+from railmux import prompt_search
 from railmux.models import Project, SessionMeta
+from railmux.prompt_search import PromptSource
 from railmux.ui.app import App, _Running
 from railmux.ui.quick_open import QuickOpen, SessionChoice
 from railmux.ui.running_pane import RunningSessionsPane
@@ -209,6 +216,264 @@ def test_query_selects_exact_title_but_refresh_keeps_manual_selection():
     modal.keypress(size, "enter")
     choices[0].on_open.assert_called_once()
     choices[1].on_open.assert_not_called()
+
+
+def test_input_hits_rank_after_titles_and_open_exact_live_pane(tmp_path, monkeypatch):
+    app = App.__new__(App)
+    app._active_mode_key = "cursor"
+    app._favorite_ids_for_view = lambda: {"middle"}
+    app._launchable_mode_keys = lambda: ("cursor",)
+    app._renames = Mock()
+    app._renames.get.return_value = None
+    app._on_running_select = Mock()
+    app._on_session_select = Mock()
+    project = Project(tmp_path, "demo", Path(), 4, 0)
+    app._running = {"first": _Running("first", "cu-live", "demo/Keyboard", project, session_type="cursor")}
+    inputs = {"first": ["请核对这个很长的例子：光标定位", "done"], "last": ["begin", "光标定位"],
+              "middle": ["start", "光标定位", "finish"], "title": ["unrelated"]}
+    rows = []
+    for key, texts in inputs.items():
+        path = tmp_path / f"{key}.jsonl"
+        path.write_text("".join(json.dumps({"role": "user", "message": {
+            "content": [{"type": "text", "text": text}]}}) + "\n" for text in texts))
+        rows.append(SessionMeta(project, key, path, "光标定位" if key == "title" else key,
+                                1, 0, 1, session_type="cursor"))
+    app._cursor_sessions = lambda: rows
+    choices = app._quick_open_choices(())
+    assert len(choices) == 4
+    reads = []
+    load = prompt_search.load_prompts
+
+    def record(source, **kwargs):
+        reads.append(threading.current_thread())
+        return load(source, **kwargs)
+
+    monkeypatch.setattr(prompt_search, "load_prompts", record)
+    loop = urwid.MainLoop(urwid.SolidFill())
+    modal = QuickOpen(choices, Mock(), "Pane 1", loop=loop)
+    loop.widget = urwid.Overlay(modal, loop.widget, "center", 60, "middle", 18)
+    assert not reads
+    modal._edit.set_edit_text("光标")
+    modal._edit.set_edit_text("光标定位")
+    assert [c.identity[2] for c in modal._shown] == ["title"]
+
+    def wait_for_scan(loop, _):
+        if modal._searching:
+            loop.set_alarm_in(0.02, wait_for_scan)
+        else:
+            raise urwid.ExitMainLoop()
+
+    loop.set_alarm_in(0.02, wait_for_scan)
+    loop.set_alarm_in(3, lambda *_: pytest.fail("prompt worker timed out"))
+    loop.event_loop.run()
+    # A title match never needs its transcript for this query.
+    assert len(reads) == 3 and all(t is not threading.current_thread() for t in reads)
+    assert [c.identity[2] for c in modal._shown] == ["title", "cu-live", "last", "middle"]
+    size = (60, 18)
+    modal._edit.set_edit_text("Cursor 光标定位")
+    modal.keypress(size, "tab")
+    assert [c.identity[2] for c in modal._shown] == ["cu-live"]
+    canvas = modal.render(size, focus=True)
+    assert any(attr == "search_match_focus" and text.decode() == "光标定位"
+               for row in canvas.content() for attr, _, text in row)
+    narrow = b"\n".join(modal.render((29, 13), focus=True).text).decode()
+    assert "Keyboard" in narrow and "You:" in narrow and "光标定位" in narrow
+    modal.keypress(size, "tab")
+    assert [c.identity[2] for c in modal._shown] == ["middle"]
+    modal.keypress(size, "tab")
+    modal.keypress(size, "home")
+    modal.keypress(size, "down")
+    modal.keypress(size, "enter")
+    assert app._on_running_select.call_args.args[0].tmux_name == "cu-live"
+    app._on_session_select.assert_not_called()
+    app._running["duplicate"] = _Running("first", "cu-other", "demo/Other", project, session_type="cursor")
+    ambiguous = app._quick_open_choices(())
+    assert all(c.source is None for c in ambiguous if c.identity[0] == "running")
+    assert not any(c.identity == ("saved", "cursor", "first") for c in ambiguous)
+
+
+def test_stale_prompt_scan_cannot_repopulate_commands_or_replacement_snapshot(tmp_path, monkeypatch):
+    from queue import SimpleQueue
+    from types import SimpleNamespace
+    from railmux.ui.quick_open import CommandChoice
+
+    source = PromptSource("cursor", "old", tmp_path / "old")
+    choice = SessionChoice(("saved", "cursor", "old"), "Old", "Cursor", "demo", "Saved", Mock(), source=source)
+    loop = Mock()
+    scan = SimpleNamespace(results=SimpleQueue(), cancelled=threading.Event(), total=1)
+    start = Mock(return_value=scan)
+    monkeypatch.setattr("railmux.ui.quick_open.PromptScan", start)
+    modal = QuickOpen([choice], Mock(), "Pane 1", commands=[CommandChoice("Help", "?", "", Mock())], loop=loop)
+    loop.widget.top_w = modal
+    modal._edit.set_edit_text(">help")
+    start.assert_not_called()
+    modal._edit.set_edit_text("needle")
+    scan.results.put(prompt_search.PromptBatch(1, (), ((0, 0, "needle"),)))
+    modal._edit.set_edit_text(">help")
+    modal._poll_prompts(loop, scan)
+    assert modal._selected_command().name == "Help" and not modal._shown
+    modal.set_choices([], loading=False)
+    assert scan.cancelled.is_set()
+    modal._edit.set_edit_text("needle")
+    modal._poll_prompts(loop, scan)
+    assert not modal._shown and not modal._prompts
+
+
+def test_old_input_results_are_progressive_bounded_and_keep_selection(tmp_path, monkeypatch):
+    choices = [
+        SessionChoice(("saved", "cursor", str(i)), f"Title {i}", "Cursor", "demo", "Saved",
+                      Mock(), source=PromptSource("cursor", str(i), tmp_path / str(i)))
+        for i in range(620)
+    ]
+    release = threading.Event()
+    cold = []
+
+    def read(source, *, cache):
+        i = int(source.session_id)
+        if i >= 512:
+            cold.append(i)
+            assert not cache and release.wait(3)
+        if i in (0, 1, 512, 619):
+            lines = ("needle",) if i >= 512 else ("opening", "needle")
+            return prompt_search.Prompts(lines, "\n".join(lines))
+        return None
+
+    monkeypatch.setattr(prompt_search, "load_prompts", read)
+    loop = urwid.MainLoop(urwid.SolidFill())
+    modal = QuickOpen(choices, Mock(), "Pane 1", loop=loop)
+    loop.widget = urwid.Overlay(modal, loop.widget, "center", 60, "middle", 18)
+    modal._edit.set_edit_text("needle")
+
+    def check(loop, _):
+        if not modal._searching:
+            raise urwid.ExitMainLoop()
+        if modal._shown and not release.is_set():
+            assert modal._shown == choices[:2]
+            modal.keypress((60, 18), "down")
+            release.set()
+        loop.set_alarm_in(0.02, check)
+
+    loop.set_alarm_in(0.02, check)
+    loop.set_alarm_in(3, lambda *_: pytest.fail("scan stalled"))
+    loop.event_loop.run()
+    assert modal._shown == [choices[512], choices[619], *choices[:2]]
+    assert modal._selected() == choices[1]
+    assert cold == list(range(512, 620))
+    assert len(modal._prompts) == 512
+    for width in (29, 34, 42, 64, 78, 29):
+        canvas = modal.render((width, 13), focus=True)
+        assert canvas.cursor[1] == 2 and canvas.rows() == 13
+        assert b"You: needle" in b"\n".join(canvas.text)
+
+
+def test_late_batch_cannot_evict_selected_action_or_leak_across_text_edits(tmp_path, monkeypatch):
+    from queue import SimpleQueue
+    from types import SimpleNamespace
+
+    choices = [SessionChoice(("saved", "cursor", str(i)), str(i), "Cursor", "demo", "Saved",
+                             Mock(), source=PromptSource("cursor", str(i), tmp_path / str(i)))
+               for i in range(100)]
+    loop = Mock()
+    monkeypatch.setattr("railmux.ui.quick_open.PromptScan", lambda requests: SimpleNamespace(
+        results=SimpleQueue(), cancelled=threading.Event(), total=len(requests)))
+    modal = QuickOpen(choices, Mock(), "Pane 1", loop=loop)
+    loop.widget.top_w = modal
+    modal._edit.set_edit_text("stale")
+    stale = modal._scan
+    stale.results.put(prompt_search.PromptBatch(1, (), ((0, 0, "stale"),)))
+    modal._edit.set_edit_text("needle")
+    modal._poll_prompts(loop, stale)
+    assert not modal._shown and stale.cancelled.is_set()
+    current = modal._scan
+    current.results.put(prompt_search.PromptBatch(2, (), ((0, 2, "needle"), (1, 2, "needle"))))
+    modal._poll_prompts(loop, current)
+    modal.keypress((60, 18), "down")
+    current.results.put(prompt_search.PromptBatch(100, (), tuple((i, 0, "needle") for i in range(2, 100))))
+    current.results.put(None)
+    modal._poll_prompts(loop, current)
+    assert modal._total == 100 and len(modal._shown) == 80
+    assert modal._shown[0] == choices[2]
+    modal.keypress((60, 18), "enter")
+    choices[1].on_open.assert_called_once()
+
+
+def test_peek_is_explicit_three_lines_and_does_not_replace_open_or_search_space(tmp_path):
+    source = PromptSource("cursor", "demo", tmp_path / "demo")
+    choice = SessionChoice(("saved", "cursor", "demo"), "Example", "Cursor", "app",
+                           "Saved", Mock(), source=source)
+    modal = QuickOpen([choice], Mock(), "Pane 1")
+    lines = ("first", "修改 光标", "next", "newer")
+    modal._prompts[source] = prompt_search.Prompts(lines, "\n".join(lines))
+    size = (29, 13)
+    for key in "Cursor 光标":
+        modal.keypress(size, key)
+    assert modal._edit.edit_text == "Cursor 光标"
+    assert "Before:" not in b"\n".join(modal.render(size, True).text).decode()
+    modal.keypress(size, "f3")
+    for width in (29, 64, 34):
+        canvas = modal.render((width, 13), True)
+        rows = [row.decode() for row in canvas.text]
+        assert "Match: 修改 光标" in rows[-4]
+        assert "Before: first" in rows[-3] and "After: next" in rows[-2]
+        assert canvas.cursor[1] == 2 and "newer" not in "\n".join(rows)
+    modal.keypress(size, "f3")
+    assert b"Before:" not in b"\n".join(modal.render(size, True).text)
+    modal.keypress(size, "f3")
+    modal.keypress(size, "enter")
+    choice.on_open.assert_called_once()
+
+
+def test_peek_loads_only_requested_title_in_worker_and_discards_stale_reads(tmp_path, monkeypatch):
+    reads = []
+    choices = [
+        SessionChoice(("saved", "cursor", key), key, "Cursor", "app", "Saved", Mock(),
+                      source=PromptSource("cursor", key, tmp_path / key))
+        for key in ("alpha", "beta")
+    ]
+
+    def read(source, *, cache):
+        assert threading.current_thread() is not threading.main_thread()
+        assert not cache
+        reads.append(source.session_id)
+        return prompt_search.Prompts(("old", "new"), "old\nnew")
+
+    monkeypatch.setattr("railmux.ui.quick_open.load_prompts", read)
+    loop = Mock()
+    modal = QuickOpen(choices, Mock(), "Pane 1", loop=loop)
+    loop.widget.top_w = modal
+    size = (42, 14)
+    modal.keypress(size, "down")
+    modal.keypress(size, "up")
+    loop.set_alarm_in.assert_not_called()
+    modal.keypress(size, "f3")
+    poll = loop.set_alarm_in.call_args.args[1]
+    poll(loop, None)
+    modal._preview_reader.join(2)
+    modal.keypress(size, "down")
+    poll(loop, None)
+    assert reads == ["alpha"] and b"Latest:" not in b"\n".join(modal.render(size, True).text)
+    modal.keypress(size, "f3")
+    poll = loop.set_alarm_in.call_args.args[1]
+    poll(loop, None)
+    modal._preview_reader.join(2)
+    poll(loop, None)
+    assert reads == ["alpha", "beta"]
+    assert b"Latest: new" in b"\n".join(modal.render(size, True).text)
+    modal.keypress(size, "tab")
+    assert b"Latest:" not in b"\n".join(modal.render(size, True).text)
+    assert not any(c.on_open.called for c in choices)
+
+
+def test_peek_unbound_pane_does_not_guess_history_from_its_title():
+    loop = Mock()
+    open_pane = Mock()
+    modal = QuickOpen([SessionChoice(("running", "cursor", "pane"), "Unverified", "Cursor",
+                                     "demo", "Running", open_pane)], Mock(), "Pane 1", loop=loop)
+    size = (46, 14)
+    modal.keypress(size, "f3")
+    assert b"No saved inputs available" in b"\n".join(modal.render(size, True).text)
+    loop.set_alarm_in.assert_not_called()
+    open_pane.assert_not_called()
 
 
 def test_app_quick_open_commands_all_bind_existing_methods():

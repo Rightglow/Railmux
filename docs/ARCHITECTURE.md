@@ -501,8 +501,11 @@ non-sliding 60 Hz deadline shared by adjacent local stdin reads, so a terminal
 that delivers one SGR packet per read cannot build a synchronous repaint
 backlog. The first tick fixes the deadline: continuing input cannot postpone
 paint indefinitely. Reaching the live bottom restores the complete live pane
-immediately, while input, resize, and reconnect retain their existing
-fail-closed cancellation paths. The per-read one-direction bound applies only
+immediately. On an already painted SSH frame, erase only the removed history
+rectangles, restore their intersecting live rows and reapply the remaining
+overlays. A route refresh, held update or different frame requires a complete
+repaint. Input, resize, and reconnect retain their existing fail-closed
+cancellation paths. The per-read one-direction bound applies only
 to wheel input still forwarded to sidebar/modal or another remote owner; it
 must never discard locally owned agent-history distance.
 
@@ -728,7 +731,9 @@ private protocol version, SSH-extra readiness, and tmux availability, then
 waits for an exact client acknowledgement. Equal protocol versions are the
 compatibility authority; package versions need not be equal. A higher remote
 package version is offered to the user as an explicit local upgrade before any
-other version remedy. A missing, older-protocol, or dependency-incomplete
+other version remedy. For a ready, compatible older POSIX host the optional
+update defaults to connecting as-is. Reuse the managed SSH venv when present,
+otherwise try user-site. A missing, older-protocol, or dependency-incomplete
 remote may be installed only after explicit consent and only in the remote user
 environment. Installation normally selects the exact local version; repairing
 the SSH dependency after a declined local upgrade preserves an already newer
@@ -763,6 +768,7 @@ password-only hosts. Once either path returns a valid hello, its launch family
 is pinned for attach contention retries and automatic reconnect. A managed
 Windows server names `windows-msys2` in that hello. Railmux never sends the
 POSIX pip/private-venv installer to a direct or identified Windows server;
+an older but compatible, ready host attaches without an installer. Required
 version or runtime repair fails closed with native user-level pip plus managed
 runtime instructions, and provider session files remain outside that repair.
 
@@ -777,13 +783,22 @@ own the connection and cannot reopen the picker.
 
 The first painted frame of either launch path triggers one best-effort
 background update of the client's private `ssh-hosts.json`. A file lock and
-atomic replacement serialize the 20 most recent distinct destinations and
-explicit removals. Only picker-compatible addresses are eligible; never
-persist SSH arguments or add hostnames to diagnostics.
+atomic replacement serialize up to 20 distinct destinations and explicit
+removals. F2 edits a local name and F3 toggles a favorite under the same
+lock; neither can reinsert a destination forgotten by another picker. Keep
+recency order independent from pin order, evict only the oldest unpinned
+address and reserve one slot for a new destination. The array of addresses
+can end with an object containing a `names` mapping and ordered `favorites`
+subset of those addresses. The metadata object is ignored by older readers and
+dropped by older writers. Bound names to 48 printable characters and remove
+them with their addresses. Only picker-compatible addresses are eligible;
+never persist SSH arguments or use display names for addressing or diagnostics.
 
-Before that cooked-mode handshake begins, the local client paints the same
-terminal-native workspace-restoration surface as a direct launch. It is local
-feedback only: it grants no protocol authority and is replaced by the first
+The local client paints a four-step SSH surface for the initial connection,
+environment check, workspace attach and first frame. Use only a validated
+destination (never SSH options) and actual handshake transitions, with no
+additional probe, animation or delay. The direct launch keeps its own
+restoration text. The SSH surface grants no protocol authority and is replaced by the first
 validated display keyframe. Authentication, compatibility, installation, and
 attach prompts remain cooked-mode interactions.
 
@@ -803,7 +818,9 @@ creation time. A normal exit unsets it. On opening Options, intersect those
 records with live clients of the same immutable session, ignoring stale or
 malformed entries. A missing creation time, older helper or failed lookup
 means no report, not proof of a local connection. The running controller's
-own version may differ from a newly installed helper.
+own version may differ from a newly installed helper. Suggest shared soft quit
+only when all reporting helpers agree on a newer version. Never initiate a
+restart from this display.
 
 ### SSH attach contention and helper leases
 
@@ -948,6 +965,12 @@ An explicit `--resume <chat UUID>` uses the provider lease and an
 exact tmux marker. A resolved marker can restore a live pane before the index
 publishes. Ask Railmux is unavailable in this mode.
 
+Sessions and Running share a one-second probe of the original Cursor pane,
+including after a display swap. A Working spinner adjacent to the current
+prompt and footer takes precedence over an intermediate saved reply. Ignore
+older output and fall back to indexed activity when the live state is unclear.
+An unindexed pane can display activity but never gain a chat identity from it.
+
 Confirmed deletion is limited to stopped local CLI stores. The background
 transaction holds the shared chat lease, checks the indexed store identity
 and workspace again, and requires exclusive file locks before removal.
@@ -970,7 +993,10 @@ scrolling stays native.
 
 For an unmodified click on a focused live SSH prompt, the client recognizes
 Cursor's inverse software caret on the clicked row, inside the padded editor
-above its model and directory lines. It counts wide cells once and sends
+above its model and directory lines. A caret past the trimmed text proves
+trailing input spaces. Links and frozen views in other panes do not veto the
+click. Each step rechecks pane identity and focus; only an unchanged immutable
+screen can reuse the decoded caret. It counts wide cells once and sends
 individual paced arrows because the CLI can merge a batch into a single key.
 Bound in-flight movement and cancel on new input, route or content changes,
 resize, backpressure or disconnect. Native mouse, links and selection win.
@@ -1125,8 +1151,18 @@ requiring a pointer. A one-line filter temporarily removes that charge.
 The focused section owns green upper and lower horizontal rules. When the next
 section's title row doubles as that lower boundary, only the rule turns green
 and the next title remains neutral. All other title rows and the final bottom
-rule use the same subdued inactive gray. Weighted section heights are
-deterministic for a given terminal size and must not change when focus moves.
+rule use the same subdued inactive gray.
+
+`StableWeightedPile` first rounds the default Projects/Sessions/Running
+weights (2:4:2) independently of focus. With all three sections open and
+real session data available, it measures at most one screen of unfocused
+rows including the title rules and pinned actions. Overflowing Sessions
+may borrow spare rows from Running, then Projects, leaving each donor at
+least four rows before transient footer debt. Never borrow from occupied
+rows or alter a collapsed, zoomed or custom-weight layout. Cache the fit by
+width, baseline heights, provider, project and scopes. Polls, filters,
+selection and focus changes do not move the dividers. Both rendering and
+pointer routing use this allocation; no fit is persisted to restart state.
 The stable section name remains visible when dynamic title detail is truncated.
 Wheel input over any title rule or the bottom rule is routed by pointer position
 to that section's own `ListBox`.
@@ -1429,6 +1465,37 @@ filters those results in memory. Exact titles precede phrase prefixes, word
 starts, substrings, literal cross-field matches and fuzzy matches. Live,
 starred and recent ordering breaks ties. Editing the query selects the top
 match; asynchronous refresh retains the selected identity.
+
+For a nonempty session query, `PromptScan` supplements this metadata with
+user turns from all eligible rows in the current view, in picker order.
+Skip rows already matched by metadata. After 120 ms of quiet, publish
+progress and hits every 64 rows or about 80 ms, through an eight-batch
+queue. Only the first 512 eligible sources can retain projections; the
+remainder use identical matching without displacing hot entries. Keep up to
+80 ranked rows and the full hit count, reserving the last slot if a late batch
+would otherwise displace the selection. Cancel superseded queries, views and
+snapshots; never apply results from a dismissed picker. Only a unique match on
+provider ID and indexed session ID (including known Codex aliases) connects
+history to a live choice. Text is neither identity nor launch authority.
+The worker reads the listed transcript or Devin's local Preview source,
+projects user messages only, and caches by source and file signature in
+memory. JSONL reads keep head and tail within 8 MiB; Devin JSON must fit the
+same limit and SQLite reads at most 400 messages for the selected ID.
+Each projection keeps the opening and newest turns within 128 prompts and
+16,384 characters, up to 4,096 per input. This is not an archival index.
+Unavailable history leaves metadata searchable. Only the current modal and
+scan can apply results, against the current query and view. Terms not covered
+by literal metadata must occur literally in one input. Opening, latest and
+older input matches rank after metadata. Pane filters and commands do not
+search prompts.
+
+F3 in Search shows a three-row peek into the same user-input projection.
+Start at the matching turn, or the newest input if only metadata matched.
+Reuse retained projections or perform one explicit background read without
+evicting hot entries. Serialize reads per picker and discard superseded
+requests. Navigation dismisses the peek and never starts a new peek read.
+It does not sample live panes, open a workspace slot or change Space Preview.
+
 The Running title shows the current CLI or
 All as a scope button. Clicking it or pressing `a` while Running has focus
 toggles the same invocation-local projection. Wheel input over the button

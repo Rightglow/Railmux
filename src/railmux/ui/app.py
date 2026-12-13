@@ -48,6 +48,8 @@ from railmux.display_transport import (
 from railmux.discovery import invalidate_session, list_projects
 from railmux.favorites import Favorites
 from railmux.project_favorites import ProjectFavorites
+from railmux.prompt_search import PromptSource
+from railmux.terminal_status import DEEP_GRASS_GREEN as _DEEP_GRASS_GREEN, GRASS_GREEN as _GRASS_GREEN
 from railmux.fast_display_input import is_termux_environment
 from railmux.help_workspace import (
     help_workspace_path,
@@ -110,6 +112,7 @@ from railmux.ui.quick_open import (
 from railmux.ui.running_pane import RunningEntry, RunningSessionsPane
 from railmux.ui.sessions_pane import SessionsPane
 from railmux.ui.sidebar import (
+    DEFAULT_SIDEBAR_WEIGHTS,
     SidebarSection,
     StableWeightedPile,
     UnifiedSidebarFrame,
@@ -140,8 +143,6 @@ from railmux.ui.workspace import (
 )
 
 
-_GRASS_GREEN = "#5faf00"
-_DEEP_GRASS_GREEN = "#005200"
 _SLATE = "#3a3a3a"
 _BODY = "#d0d0d0"
 _STATUS_YELLOW = "#ffd700"
@@ -150,6 +151,7 @@ _STATUS_CYAN = "#00e5ff"
 _TERMINAL_COLORS = 2**24
 _CODEX_ROLLOUT_PROBE_TTL_S = 2.0
 _DEVIN_STATUS_PROBE_TTL_S = 1.0
+_CURSOR_STATUS_PROBE_TTL_S = 1.0
 _DELETE_WRITER_EXIT_TIMEOUT_S = 10.0
 _SESSION_LEASE_PROBE_TTL_S = 2.0
 _LeaseProbeKey = tuple[Path, str, tuple[str, ...]]
@@ -227,12 +229,12 @@ PALETTE = [
     # does not compete with the grass-green input focus.
     ("selected", "white,bold", "dark gray", "bold", "#ffffff,bold", _SLATE),
     ("title", "white,bold", "", "bold", "#ffffff,bold", "default"),
-    ("dim", "dark gray", "", "", "#808080", "default"),
+    ("dim", "dark gray", "", "", "#999999", "default"),
     # Session-row metadata remains visibly secondary even when its title is
     # focused or selected. Deliberately omit bold from all three variants.
-    ("session_meta", "dark gray", "", "", "#808080", "default"),
-    ("session_meta_focus", "light gray", "dark green", "", "#b8b8b8", _DEEP_GRASS_GREEN),
-    ("session_meta_sel", "light gray", "dark gray", "", "#b0b0b0", _SLATE),
+    ("session_meta", "dark gray", "", "", "#999999", "default"),
+    ("session_meta_focus", "light gray", "dark green", "", "#d0d0d0", _DEEP_GRASS_GREEN),
+    ("session_meta_sel", "light gray", "dark gray", "", "#c4c4c4", _SLATE),
     ("modal_key", "yellow,bold", "", "bold", f"{_STATUS_YELLOW},bold", "default"),
     # ButtonBar — split-tone keycap pills (lighter keycap + softer dark label)
     # stay distinct from the green tmux status line while reading like tactile controls.
@@ -1284,10 +1286,9 @@ class App:
                 "ERROR: tmux not found — run railmux config to select its path")
 
         # Three horizontal title rules replace stacked boxes without spending
-        # two extra columns on decorative side rails. Sessions receives half
-        # the available height because each session consumes two display rows;
-        # stable weight rounding prevents a one-row jump when focus moves.
-        self._sidebar_weights = (2, 4, 2)
+        # two extra columns on decorative side rails. Sessions starts at half
+        # the height and can borrow unused rows for its two-line entries.
+        self._sidebar_weights = DEFAULT_SIDEBAR_WEIGHTS
         self._sidebar_sections = (
             SidebarSection(
                 self._projects_pane,
@@ -5318,12 +5319,12 @@ class App:
             expanded.update(self._codex_lineage_ids(session_id))
         return expanded
 
-    def _by_session_id(self, session_id: str) -> "_Running | None":
+    def _by_session_id(self, session_id: str, *, provider: str | None = None) -> "_Running | None":
         """Find a live provider session, including Codex rewind UUID aliases."""
         running = tuple(getattr(self, "_running", {}).values())
         matches = [
             item for item in self._running.values()
-            if item.logical_session_id == session_id
+            if item.logical_session_id == session_id and (provider is None or item.session_type == provider)
         ]
         exact = next(
             (item for item in matches if not item.is_legacy), None
@@ -5336,7 +5337,7 @@ class App:
         # Treat every same-project fork UUID as an alias so clicking the newest
         # Sessions row attaches the existing writer instead of spawning a
         # second Codex process.
-        if getattr(self, "_codex_index", None) is None:
+        if provider not in (None, "codex") or getattr(self, "_codex_index", None) is None:
             return None
         for item in running:
             logical_id = item.logical_session_id
@@ -9798,7 +9799,7 @@ class App:
         """Synchronize section widgets, pile options, and focus after collapse."""
         collapsed = self._sidebar_collapsed
         sections = self._sidebar_sections
-        weights = getattr(self, "_sidebar_weights", (2, 4, 2))
+        weights = getattr(self, "_sidebar_weights", DEFAULT_SIDEBAR_WEIGHTS)
         for section, flag in zip(sections, collapsed):
             section.set_collapsed(flag)
         self._sidebar.contents[:] = [
@@ -10315,7 +10316,7 @@ class App:
         failures fall back to ``meta.status``. Used by both panes so the same
         session never shows two different dots.
         """
-        r = self._by_session_id(meta.session_id)
+        r = self._by_session_id(meta.session_id, provider=meta.session_type)
         if (meta.session_type == "codex"
                 and r is not None and not r.is_placeholder
                 and codex_rollout_probes is not None):
@@ -10371,10 +10372,13 @@ class App:
                         child_probes[r.tmux_name] = has_child
                 if has_child is not None:
                     return "busy" if has_child else "blocked"
-        if (meta.status == "idle" and r is not None
+        status = meta.status
+        if meta.session_type == "cursor" and r is not None and not r.is_placeholder:
+            status = self._cursor_live_status(r) or status
+        if (status == "idle" and r is not None
                 and r.tmux_name in getattr(self, "_unread_finished", ())):
             return "done"
-        return meta.status
+        return status
 
     def _mark_running_seen(self, tmux_name: str | None) -> None:
         """Clear the unread-finished indicator once the user views the pane."""
@@ -10549,6 +10553,24 @@ class App:
             if cache_key[0] in live_names
             and now - value[0] < _DEVIN_STATUS_PROBE_TTL_S
         }
+        return status
+
+    def _cursor_live_status(self, running: _Running) -> str | None:
+        if running.is_legacy:
+            return None
+        # The original pane follows a display swap; its home may now hold a placeholder.
+        target = running.orphan.tmux_pane_id if running.orphan is not None else running.tmux_name
+        now = time.monotonic()
+        cache = getattr(self, "_cursor_status_probe_cache", {})
+        cached = cache.get(target)
+        if cached is not None and now - cached[0] < _CURSOR_STATUS_PROBE_TTL_S:
+            return cached[1]
+        status = cursor_index.live_pane_status(tmux_ctl.capture_pane_visible(target))
+        self._cursor_status_probe_cache = {
+            pane: value for pane, value in cache.items()
+            if now - value[0] < _CURSOR_STATUS_PROBE_TTL_S
+        }
+        self._cursor_status_probe_cache[target] = (now, status)
         return status
 
     def _refine_status(
@@ -10899,6 +10921,19 @@ class App:
             else "not all provider aliases are protected"
         )
 
+    def _update_unindexed_status(
+        self, running: _Running, session_type: str, server: tmux_ctl.ServerSnapshot | None,
+    ) -> None:
+        """A live status hint never resolves a missing session identity."""
+        if session_type == "devin" and not running.is_legacy:
+            status = self._devin_live_status(running, server)
+        elif session_type == "cursor" and running.status != "blocked":
+            status = self._cursor_live_status(running)
+        else:
+            return
+        if status is not None:
+            running.status = self._record_live_status_transition(running, status)
+
     def _update_running_pane(
         self,
         child_probes: dict[str, bool | None] | None = None,
@@ -10916,9 +10951,7 @@ class App:
                 del last_map[stale]
         for r in self._running.values():
             if r.is_placeholder or r.project is None:
-                if r.session_type == "devin" and not r.is_legacy:
-                    r.status = self._record_live_status_transition(
-                        r, self._devin_live_status(r, server))
+                self._update_unindexed_status(r, r.session_type, server)
                 continue
             registered_mode = self._modes().for_tmux_name(r.tmux_name)
             session_type = (
@@ -10933,9 +10966,7 @@ class App:
                 meta = self._session_cache.get(
                     r.project, r.logical_session_id or r.key)
             if meta is None:
-                if session_type == "devin" and not r.is_legacy:
-                    r.status = self._record_live_status_transition(
-                        r, self._devin_live_status(r, server))
+                self._update_unindexed_status(r, session_type, server)
                 continue
             if meta is not None:
                 self._record_session_lease_result(
@@ -11231,7 +11262,7 @@ class App:
         starred = self._favorite_ids_for_view()
         usable = self._launchable_mode_keys()
         choices = []
-        live_ids = set()
+        live_rows: dict[tuple[str, str], int | None] = {}
         for running in self._running.values():
             mode = self._modes().for_tmux_name(running.tmux_name)
             if mode is None:
@@ -11243,7 +11274,9 @@ class App:
                 ids = (
                     self._codex_lineage_ids(logical_id) if mode == CODEX_MODE else {logical_id}
                 )
-                live_ids.update((mode.key, session_id) for session_id in ids)
+                for session_id in ids:
+                    key = mode.key, session_id
+                    live_rows[key] = None if key in live_rows else len(choices)
             else:
                 ids = set()
             choices.append(SessionChoice(
@@ -11267,16 +11300,26 @@ class App:
         sessions = sorted((*claude, *codex, *devin, *cursor), key=lambda meta: (
             meta.session_id not in starred, -meta.last_mtime, meta.session_id,
         ))
+        seen = set()
         for meta in sessions:
             key = (meta.session_type, meta.session_id)
-            if key in live_ids or meta.session_type not in usable:
+            if key in seen or meta.session_type not in usable:
                 continue
-            live_ids.add(key)
+            seen.add(key)
+            source = PromptSource.for_session(meta)
+            if key in live_rows:
+                # Enrich only a verified identity. The original running action
+                # must still switch panes, never resume a second writer.
+                index = live_rows[key]
+                if index is not None and choices[index].source is None:
+                    choices[index] = replace(choices[index], source=source)
+                continue
             mode = self._modes().get(meta.session_type)
             title = self._renames.get(meta.session_id) or meta.display_title
             choices.append(SessionChoice(
                 ("saved", *key), title, mode.label, meta.project.display_name,
                 "Saved", partial(self._open_quick_saved, meta), meta.session_id in starred,
+                source=source,
             ))
         return choices
 
@@ -11445,6 +11488,7 @@ class App:
             else "Pane 1",
             loading=loading,
             commands=self._quick_open_commands(),
+            loop=self._loop,
         )
         self._show_overlay(modal, width=88, height=80, click_outside_to_close=True)
         if loading:

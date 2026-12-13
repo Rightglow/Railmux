@@ -839,6 +839,31 @@ def test_startup_stage_change_repaints_without_reentering_terminal():
     assert b"Connecting to remote host" not in painted
 
 
+def test_ssh_progress_tracks_host_and_real_milestones_with_no_repeat_paint():
+    output = io.BytesIO()
+    surface = TerminalSurface(output, startup_host="user@build.example")
+    size = os.terminal_size((40, 12))
+    for step, detail in enumerate(fast_display_client.SSH_STAGES, 1):
+        output.seek(0)
+        output.truncate()
+        surface.show_startup(size, detail)
+        painted = output.getvalue().decode()
+        assert "user@build.example" in painted and f"{step}/4  {detail}" in painted
+        assert painted.count("✓") == step - 1 and painted.count("●") == 1
+        assert painted.count("\033[?1049h") == (1 if step == 1 else 0)
+        surface.show_startup(size, detail)
+        assert output.getvalue().decode() == painted
+    surface.close()
+
+
+def test_ssh_progress_does_not_echo_raw_options_or_terminal_controls():
+    output = io.BytesIO()
+    surface = TerminalSurface(output, startup_host="server -p 22\033[31m")
+    surface.show_startup(os.terminal_size((40, 12)), fast_display_client.SSH_STAGES[0])
+    assert b"Remote host" in output.getvalue() and b"server" not in output.getvalue()
+    surface.close()
+
+
 def test_repeated_startup_prompt_keeps_previous_install_output_visible():
     output = io.BytesIO()
     surface = TerminalSurface(output)
@@ -1791,6 +1816,22 @@ def test_windows_remote_upgrade_fails_closed_with_windows_guidance(monkeypatch):
     install.assert_not_called()
 
 
+def test_compatible_older_windows_remote_connects_without_install(monkeypatch):
+    _accept_attach(monkeypatch)
+    process = _PreflightProcess()
+    args = parse_client_args(["server", "--remote-platform", "windows"])
+    _patch_preflight(monkeypatch, "_spawn_remote", lambda _argv: process)
+    _patch_preflight(monkeypatch, "await_remote_startup", lambda *a, **kw: RemoteStartup(
+        RemoteStartKind.HELLO,
+        RemoteHello("0.1.0", PROTOCOL_VERSION, True, platform="windows-msys2"),
+    ))
+    monkeypatch.setattr(fast_display_client, "_confirm", lambda *_: pytest.fail("unexpected prompt"))
+    monkeypatch.setattr(fast_display_client, "_install_remote_and_start",
+                        lambda *_: pytest.fail("unexpected install"))
+    assert prepare_remote_process(args, os.terminal_size((120, 40))) is process
+    assert process.stdin.getvalue() == REMOTE_START
+
+
 def test_older_compatible_remote_can_be_upgraded_to_local_version(monkeypatch):
     _accept_attach(monkeypatch)
     monkeypatch.setattr(fast_display_client, "__version__", "0.2.5")
@@ -1830,7 +1871,8 @@ def test_older_compatible_remote_can_be_upgraded_to_local_version(monkeypatch):
 
     assert selected is upgraded
     assert installed_versions == ["0.2.5"]
-    assert "Remote Railmux 0.2.4 is older than local 0.2.5" in questions[0]
+    assert "Update Railmux on server from 0.2.4 to 0.2.5?" in questions[0]
+    assert "Enter connects without updating" in questions[0]
     assert old.terminated
     assert upgraded.stdin.getvalue() == REMOTE_START
 

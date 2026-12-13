@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.4.dev5] - 2026-12-13
+
+### Added
+
+- Find sessions with `g` using words from your own messages. Input matches
+  show a highlighted excerpt below the title, after existing metadata matches.
+  Results arrive in batches, including sessions beyond the first 512.
+- Press `F3` in Search to peek at three lines of saved user inputs without
+  opening the conversation.
+- Give a recent SSH destination a local display name with `F2` or pin it
+  with `F3`. Follow the target and four connection steps during SSH startup.
+
+### Changed
+
+- Brighten secondary text and session details while keeping sidebar borders
+  and status colors unchanged.
+- Show more sessions by borrowing unused sidebar space from Running and
+  Projects. Keep the usual proportions when all three sections are full.
+- Match the SSH picker to the sidebar colors and fit both search and host
+  selection to narrower terminals. Clarify optional updates and when to
+  reload a shared interface.
+
+### Fixed
+
+- Keep Cursor busy in Sessions and Running while the live pane shows Working,
+  even after an intermediate reply has been saved.
+- Avoid clearing the sidebar when scrolling back to live output over SSH.
+- Recognize Cursor SSH clicks after trailing spaces and when another pane
+  contains a link or is viewing history.
+- Keep live status hints separate across agents with the same session ID.
+- Allow a ready, protocol-compatible older Windows host to connect without
+  invoking a remote installer.
+
 ## [0.5.4.dev4] - 2026-12-12
 
 ### Added

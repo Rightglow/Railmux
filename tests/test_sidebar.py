@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
 import urwid
 
 from railmux.models import Project, SessionMeta
@@ -62,6 +63,87 @@ def _sidebar():
     ])
     frame = UnifiedSidebarFrame(pile, (projects, sessions, running))
     return frame, pile, (projects, sessions, running)
+
+
+def _populate(panes, *, projects=1, sessions=20, running=1, prefix="sample"):
+    top, middle, bottom = panes
+    items = [Project(Path(f"/{prefix}-{i}"), f"{prefix}-{i}", Path("/metadata"), sessions, 1.0)
+             for i in range(projects)]
+    top.set_projects(items)
+    middle.set_sessions(items[0], [
+        SessionMeta(items[0], f"s{i}", Path(), f"Chat {i}", 1, 0, 100 - i)
+        for i in range(sessions)
+    ])
+    bottom.set_running([RunningEntry(f"cx-{i}", f"agent {i}") for i in range(running)])
+
+
+@pytest.mark.parametrize("projects,sessions,running,expected", [
+    (20, 20, 20, [8, 16, 8]),
+    (1, 20, 20, [4, 20, 8]),
+    (20, 20, 1, [8, 20, 4]),
+    (1, 20, 1, [4, 24, 4]),
+    (3, 20, 5, [6, 20, 6]),  # title plus two pinned controls, vs title only
+    (1, 7, 1, [8, 17, 7]),  # borrow exactly one row to finish the last entry
+    (1, 6, 1, [8, 16, 8]),  # no overflow
+])
+def test_sidebar_lends_only_spare_rows_to_overflowing_sessions(projects, sessions, running, expected):
+    frame, pile, panes = _sidebar()
+    _populate(panes, projects=projects, sessions=sessions, running=running)
+    canvas = frame.render((44, 33), focus=True)
+    assert pile.get_item_rows((44, 32), True) == expected
+    assert "SESSIONS" in _row_text(canvas, expected[0])
+    assert "RUNNING" in _row_text(canvas, sum(expected[:2]))
+    assert canvas.rows() == 33
+
+
+def test_sidebar_fit_survives_polling_focus_filter_and_footer_but_remeasures_on_resize():
+    frame, pile, panes = _sidebar()
+    _populate(panes)
+    _, sessions, running = panes
+    assert pile.get_item_rows((44, 32), True) == [4, 24, 4]
+    _populate(panes, projects=20, running=20)
+    sessions.set_filter("Chat 1")
+    for i in range(3):
+        pile.focus_position = i
+        canvas = frame.render((44, 33), focus=True)
+        assert "SESSIONS" in _row_text(canvas, 4)
+        assert "RUNNING" in _row_text(canvas, 28)
+    pile.set_bottom_row_debt(1)
+    assert pile.get_item_rows((44, 31), False) == [4, 24, 3]
+    pile.set_bottom_row_debt(0)
+    sessions.set_filter("")
+    assert pile.get_item_rows((44, 32), False) == [4, 24, 4]
+    assert pile.get_item_rows((45, 32), False) == [8, 16, 8]
+    _populate(panes, prefix="another")
+    assert pile.get_item_rows((45, 32), False) == [4, 24, 4]
+    _populate(panes, projects=20, running=20, prefix="another")
+    running.set_all_agents(True)
+    assert pile.get_item_rows((45, 32), False) == [8, 16, 8]
+
+
+def test_deferred_fit_respects_manual_layout_and_routes_wheel_to_rendered_rows():
+    frame, pile, panes = _sidebar()
+    _populate(panes)
+    projects, sessions, running = panes
+    sessions.set_loading(True)
+    assert pile.get_item_rows((40, 32), True) == [8, 16, 8]
+    sessions.set_loading(False)
+    size = (40, 33)
+    frame.render(size, focus=True)
+    for pane in panes:
+        pane._listbox.keypress = MagicMock()
+    for row in (4, 27, 28):
+        assert frame.mouse_event(size, "mouse press", 5, 1, row, True)
+    projects._listbox.keypress.assert_not_called()
+    assert sessions._listbox.keypress.call_count == 2
+    running._listbox.keypress.assert_called_once_with((40, 3), "down")
+    sections = [widget for widget, _ in pile.contents]
+    pile.contents[:] = [(s, pile.options("weight", w)) for s, w in zip(sections, (3, 2, 3))]
+    assert pile.get_item_rows((40, 32), True) == [12, 8, 12]
+    sections[2].set_collapsed(True)
+    pile.contents[:] = [(sections[0], pile.options("weight", 2)),
+                        (sections[1], pile.options("weight", 4)), (sections[2], pile.options("pack"))]
+    assert pile.get_item_rows((40, 31), True) == [10, 20, 1]
 
 
 def test_footer_expansion_charges_only_the_running_section():

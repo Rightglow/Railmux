@@ -137,6 +137,23 @@ def test_effective_status_running_with_child_is_busy(app, monkeypatch):
     assert a._effective_status(_meta(pending=True)) == "busy"
 
 
+def test_status_requires_same_provider_even_for_identical_ids(app, monkeypatch):
+    from dataclasses import replace
+
+    a, _Running = app
+    a._running["cc"] = _Running(key=_UID, tmux_name="cc-x", label="l")
+    a._unread_finished = {"cc-x"}
+    meta = _meta(pending=False)
+    assert a._effective_status(meta) == "done"
+    assert a._effective_status(replace(meta, session_type="cursor")) == "idle"
+    monkeypatch.setattr(a, "_devin_live_status", lambda r, server: "busy")
+    devin = replace(meta, session_type="devin")
+    assert a._effective_status(devin) == "idle"
+    a._running["dv"] = _Running(key=_UID, tmux_name="dv-x", label="l", session_type="devin")
+    assert a._effective_status(devin) == "busy"
+    assert a._effective_status(meta) == "done"
+
+
 def test_effective_status_running_no_child_is_blocked(app, monkeypatch):
     a, _Running = app
     a._running[_UID] = _Running(key=_UID, tmux_name="cc-x", label="l")

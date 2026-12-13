@@ -6,6 +6,7 @@ from functools import partial
 from pathlib import Path
 
 import urwid
+from packaging.version import InvalidVersion, Version
 
 from railmux import __version__
 from railmux.models import AttentionState, Project, SessionMeta
@@ -1043,7 +1044,8 @@ class OptionsModal(urwid.WidgetWrap):
         self._history_links: dict[str, urwid.Button] = {}
         self._model_links: dict[str, urwid.Button] = {}
         label = f"SSH · {len(connections)} connected" if connections else "SSH & versions"
-        ssh_link = _SubmenuButton(f"{label} · {__version__}", partial(self._open_connections, connections))
+        hint = self._version_summary(connections)
+        ssh_link = _SubmenuButton(f"{label} · {hint or __version__}", partial(self._open_connections, connections))
         mode_link = _SubmenuButton(f"Agent mode · {agent_label}", self._open_mode_page)
         rows: list[urwid.Widget] = [
             urwid.AttrMap(ssh_link, "body", "focus"),
@@ -1220,23 +1222,55 @@ class OptionsModal(urwid.WidgetWrap):
         policy = self._HISTORY_LABELS[self._policies[group]]
         return f"{self._HISTORY_TITLES[group]} · {policy}"
 
+    @staticmethod
+    def _version_summary(connections: Sequence[Connection]) -> str:
+        helpers = {c.helper for c in connections}
+        if helpers and helpers != {__version__}:
+            try:
+                if len(helpers) == 1 and Version(next(iter(helpers))) > Version(__version__):
+                    return "Reload available"
+            except InvalidVersion:
+                pass
+            return "Mixed versions"
+        if any(c.client not in ("unknown", c.helper) for c in connections):
+            return "Check versions"
+        return ""
+
+    @staticmethod
+    def _connection_hint(connection: Connection) -> str:
+        if connection.client == "unknown":
+            return "Connected · Local version not reported."
+        try:
+            local, remote = Version(connection.client), Version(connection.helper)
+        except InvalidVersion:
+            return "Connected · Cannot compare versions."
+        if local < remote:
+            return "Optional: update Railmux on the connecting computer."
+        if remote < local:
+            return "Optional: update Railmux on the remote host."
+        return "Connected · Versions match." if connection.helper == __version__ else "Connected"
+
     def _open_connections(self, connections: Sequence[Connection]) -> None:
-        rows: list[urwid.Widget] = [urwid.Text(f"Workspace     {__version__}")]
+        rows: list[urwid.Widget] = []
+        summary = self._version_summary(connections)
         if not connections:
             rows.append(urwid.Text(("dim", "No SSH display reported. Older helpers may not report.")))
+        elif summary == "Reload available":
+            rows.append(urwid.Text(("status_warn",
+                "Newer version available here.\nSoft quit (q then s), then reconnect.\n"
+                "All views close; agents keep running.")))
+        elif summary == "Mixed versions":
+            rows.append(urwid.Text(("status_warn",
+                "Mixed versions. Reconnect older displays first. Features may differ.")))
+        rows.append(urwid.Text(f"Workspace     {__version__}"))
         for index, connection in enumerate(connections, 1):
             rows.extend([
                 urwid.Divider(),
-                urwid.Text(("title", f"SSH {index} · Connected · protocol {connection.protocol}")),
+                urwid.Text(("title", f"SSH {index} · {self._connection_hint(connection)}")),
+                urwid.Text(("dim", f"SSH protocol {connection.protocol}")),
                 urwid.Text(f"Client        {connection.client}"),
                 urwid.Text(f"Remote helper {connection.helper}"),
             ])
-            if connection.helper != __version__:
-                rows.append(urwid.Text(("status_warn",
-                    "Workspace and helper differ. Soft quit and reconnect to reload the workspace.")))
-            if connection.client != "unknown" and connection.client != connection.helper:
-                rows.append(urwid.Text(("status_warn",
-                    "Different versions share a compatible protocol. Features may differ.")))
         self._open_page("SSH & versions", rows)
 
     def _open_page(self, title: str, rows: list[urwid.Widget]) -> None:
