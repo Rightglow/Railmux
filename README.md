@@ -375,10 +375,12 @@ read-only Preview when that chat has a transcript. Running panes stay alive
 across Railmux detach and reconnect. Use Cursor's CLI for model selection and
 tool permissions. Use `k` to stop a live pane and retain its saved chat.
 
-To delete a **stopped** chat, select it in Sessions, press `d` or right-click
-**Delete**, and confirm. This permanently removes the local CLI chat store,
-including its prompt history. Saved transcripts, IDE chats and cloud data remain.
-If the chat is open or Railmux cannot verify its identity, deletion is refused.
+To delete a chat, select it in Sessions or Running, press `d` or right-click
+**Delete**, and confirm. For a verified live chat, Railmux stops that pane
+first and waits for its writer to exit. This permanently removes the local
+CLI chat store and input history. Saved transcripts, IDE chats and cloud
+data remain. If another process owns the chat, the store changes during
+shutdown, or identity is uncertain, Railmux keeps the store.
 Older panes marked `?` show a terminal title, not a verified chat binding.
 They can block deletion even after a soft quit. Once their work is finished,
 stop those panes and reopen the matching saved chats from Sessions.

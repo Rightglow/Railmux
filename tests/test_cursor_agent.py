@@ -1,11 +1,15 @@
 import hashlib
 import json
 import os
+import shlex
 import sqlite3
 import subprocess
+import sys
+import tempfile
 import threading
 import time
 from contextlib import closing, nullcontext
+from dataclasses import replace
 from unittest.mock import MagicMock
 
 import pytest
@@ -19,6 +23,7 @@ from railmux.modes import CODEX_MODE, CURSOR_MODE, DEFAULT_MODE_REGISTRY, DEVIN_
 from railmux.provider_adapter import adapter_for
 from railmux.restart_state import OuterTmuxIdentity
 from railmux.ui.app import App, _Running
+from railmux.ui.running_pane import RunningSessionsPane
 from railmux.ui.sessions_pane import SessionsPane
 
 CHAT = "188b5389-5701-421f-86db-d4be8f126032"
@@ -176,10 +181,157 @@ def test_cursor_started_during_confirmation_never_kills_or_deletes(delete_app, k
     assert "Stop" in app._set_status.call_args.args[0]
     assert not app._delete_pending() and db.is_file()
     app._kill_tmux_session.assert_not_called()
-    # Running-pane d retains its existing kill-only confirmation.
-    app._do_kill_running(running.tmux_name, running.logical_session_id, row.project)
-    app._kill_tmux_session.assert_called_once()
+    # A separate Kill action remains stop-only.
+    app._sidebar.focus_position = 2
+    app._running_pane = RunningSessionsPane(MagicMock())
+    app._running_pane.set_running([app._running_entry(running, CURSOR_MODE)])
+    app._on_kill_session()
+    app._kill_tmux_session.assert_called_once_with(running.tmux_name, running.label, None)
     assert not app._delete_pending() and db.is_file()
+
+
+@pytest.fixture
+def live_cursor(delete_app, monkeypatch):
+    app, db = delete_app
+    row = app._cursor_index.snapshot[CHAT]
+    marker = orphan_marker.Marker(
+        "cursor", "__new__-1", "cu-test", "$4", "%8",
+        OuterTmuxIdentity("a" * 64, 4, "%1", "$1", "@1"),
+        row.project.real_path, time.time(), "b" * 32, "resolved", CHAT,
+    )
+    pane = tmux_ctl.PaneIdentity("%8", 12345, "cu-test", "$4", "@2", False, 80, 24)
+    topology = tmux_ctl.SessionTopology("cu-test", "$4", 0, ("@2",), (pane,))
+    monkeypatch.setattr(tmux_ctl, "pane_identity", lambda _: pane)
+    monkeypatch.setattr(tmux_ctl, "session_topology", lambda _: topology)
+    monkeypatch.setattr(tmux_ctl, "show_session_user_option", lambda *_: orphan_marker.encode(marker))
+    monkeypatch.setattr(tmux_ctl, "session_process_ids", lambda _: (pane.pane_pid,))
+    monkeypatch.setattr(tmux_ctl, "descendant_pids", lambda _: ())
+    monkeypatch.setattr(cursor_index, "open_chat_ids", lambda *_: {CHAT})
+    monkeypatch.setattr(tmux_ctl, "kill_session_identity", MagicMock(return_value=True))
+    monkeypatch.setattr(tmux_ctl, "exact_pane_alive", lambda _: False)
+    monkeypatch.setattr(tmux_ctl, "wait_for_processes_exit", MagicMock(return_value=True))
+    app._return_agent_before_kill = MagicMock(return_value=True)
+    app._renames = MagicMock()
+    app._renames.get.return_value = None
+    running = _Running(CHAT, marker.tmux_name, "Demo", row.project, session_type="cursor", orphan=marker)
+    app._running[CHAT] = running
+    app._running_pane = RunningSessionsPane(MagicMock(), app._on_running_context_menu)
+    app._running_pane.set_running([app._running_entry(running, CURSOR_MODE)])
+    return app, db, pane
+
+
+@pytest.mark.parametrize("entry", ["sessions", "running", "menu"])
+def test_cursor_delete_stops_exact_pane_and_keeps_transcript(live_cursor, entry):
+    app, db, pane = live_cursor
+    index = app._cursor_index
+    row = index.snapshot[CHAT]
+    index.snapshot[CHAT] = replace(row, status="busy")
+    transcript = row.jsonl_path.read_bytes()
+    if entry == "menu":
+        app._on_running_context_menu(app._running_entry(app._running[CHAT], CURSOR_MODE))
+        menu = app._show_overlay.call_args.args[0]
+        labels = b"".join(menu.render((36, 16)).text)
+        assert b"Kill" in labels and b"Delete" in labels
+        menu.keypress((36, 16), "end")
+        menu.keypress((36, 16), "enter")
+    else:
+        app._sidebar.focus_position = 1 if entry == "sessions" else 2
+        app._on_delete_session()
+    modal = app._show_delete_confirm.call_args.args[0]
+    assert "Stop" in modal._action and "prompt history" in modal._detail
+    tmux_ctl.kill_session_identity.assert_not_called()
+    modal.keypress((48, 14), "y")
+    app._delete_thread.join(3)
+    assert app._consume_delete_result()
+    tmux_ctl.kill_session_identity.assert_called_once_with(pane)
+    tmux_ctl.wait_for_processes_exit.assert_called_once()
+    assert not db.parent.exists() and row.jsonl_path.read_bytes() == transcript
+    assert CHAT not in app._running and set(index.snapshot) == {OTHER}
+    assert session_lease.active_owner(index.root, "cursor", [CHAT]) is None
+
+
+@pytest.mark.parametrize("change", [
+    "cancel", "marker", "unbound", "writer", "unverified", "store", "foreign-lease", "timeout", "reopened",
+])
+def test_cursor_live_delete_preserves_history_on_uncertainty(live_cursor, monkeypatch, change):
+    app, db, pane = live_cursor
+    running = app._running[CHAT]
+    app._on_delete_session()
+    modal = app._show_delete_confirm.call_args.args[0]
+    if change == "marker":
+        running.orphan = replace(running.orphan, creation_token="c" * 32)
+    elif change == "unbound":
+        running.orphan = None
+    elif change == "writer":
+        monkeypatch.setattr(cursor_index, "open_chat_ids", lambda *_: {OTHER})
+    elif change == "unverified":
+        monkeypatch.setattr(cursor_index, "open_chat_ids", lambda *_: set())
+    elif change == "store":
+        db.with_name("prompt_history.json").write_text('["changed"]')
+    elif change == "timeout":
+        tmux_ctl.wait_for_processes_exit.return_value = False
+    elif change == "reopened":
+        def reopen(*args, **kwargs):
+            db.with_name("prompt_history.json").write_text('["new message"]')
+            return True
+        tmux_ctl.wait_for_processes_exit.side_effect = reopen
+    with (closing(session_lease.acquire(app._cursor_index.root, "cursor", [CHAT]))
+          if change == "foreign-lease" else nullcontext()):
+        modal.keypress((48, 14), "esc" if change == "cancel" else "y")
+        if app._delete_thread is not None:
+            app._delete_thread.join(3)
+            assert app._consume_delete_result()
+    if change in ("timeout", "reopened"):
+        tmux_ctl.kill_session_identity.assert_called_once_with(pane)
+    else:
+        tmux_ctl.kill_session_identity.assert_not_called()
+    assert db.exists() and CHAT in app._cursor_index.snapshot
+
+
+@pytest.mark.skipif(os.getenv("RAILMUX_RUN_TMUX_INTEGRATION") != "1", reason="requires private tmux")
+def test_live_cursor_delete_waits_for_real_writer_and_lease(delete_app, monkeypatch):
+    app, db = delete_app
+    row = app._cursor_index.snapshot[CHAT]
+    root = app._cursor_index.root
+    with tempfile.TemporaryDirectory() as private:
+        socket = private + "/tmux"
+        monkeypatch.setenv("TMUX", socket + ",0,0")
+        monkeypatch.delenv("TMUX_PANE", raising=False)
+        base = ["tmux", "-S", socket]
+        worker = (
+            "import subprocess, sys; f=open(sys.argv[1], 'rb+'); "
+            "subprocess.check_call(['tmux', 'wait-for', '-S', 'ready']); input()"
+        )
+        name = "cu-fixture"
+        pane_id = subprocess.check_output([
+            *base, "-f", "/dev/null", "new-session", "-dP", "-F", "#{pane_id}", "-s", name,
+            "exec " + shlex.join([sys.executable, "-c", worker, str(db)]),
+        ], text=True).strip()
+        try:
+            subprocess.run([*base, "wait-for", "ready"], check=True, timeout=5)
+            pane = tmux_ctl.pane_identity(pane_id)
+            assert pane is not None and pane.session_name == name
+            marker = orphan_marker.Marker(
+                "cursor", "__new__-1", name, pane.session_id, pane_id,
+                OuterTmuxIdentity("a" * 64, 4, "%1", "$1", "@1"),
+                row.project.real_path, time.time(), "b" * 32, "resolved", CHAT,
+            )
+            assert tmux_ctl.set_session_user_option(
+                pane.session_id, orphan_marker.OPTION_NAME, orphan_marker.encode(marker))
+            claim = session_lease.acquire(root, "cursor", [CHAT])
+            assert session_lease.start_holder(claim, pane_id=pane_id, pane_pid=pane.pane_pid)
+            app._running[CHAT] = _Running(
+                CHAT, name, "Demo", row.project, session_type="cursor", orphan=marker)
+            app._return_agent_before_kill = MagicMock(return_value=True)
+            app._on_delete_session()
+            app._show_delete_confirm.call_args.args[0].keypress((48, 14), "enter")
+            app._delete_thread.join(15)
+            assert app._consume_delete_result()
+            assert not db.parent.exists(), app._set_status.call_args
+            assert row.jsonl_path.is_file() and not tmux_ctl.exact_pane_alive(pane)
+            assert session_lease.active_owner(root, "cursor", [CHAT]) is None
+        finally:
+            subprocess.run([*base, "kill-server"], capture_output=True)
 
 
 def test_cursor_lease_and_external_writer_veto_delete(delete_app):

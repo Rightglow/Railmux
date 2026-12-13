@@ -94,7 +94,7 @@ product capability.
 | P12 | Switch provider modes without stopping agents in other modes | Supported | Supported | `m`, the clickable status label, and More → Mode open the same picker. Options → Agent mode offers the same providers, including hidden or unavailable modes with running sessions. Each mode keeps its sidebar cursor and viewport during switching. |
 | P13 | Devin local conversations | Development preview on POSIX/WSL | Development preview on POSIX hosts | CLI discovery, start/resume, optional bypass mode (`[devin] auto_run`), Running, stop, session deletion (`devin rm`), live busy/blocked/done/idle status markers, saved-history Preview (`Space`), sidecar rename/star, and info. Managed live history on `railmux ssh` defaults to styled pane capture with leaked prompt-box cleanup and an independent native scrolling option. W07 Ask Railmux is unavailable. Real Linux CLI/tmux validation; macOS and WSL provider flows lack manual evidence. |
 | P14 | Cross-provider session search and Running scope | Supported | Supported | Sidebar `g` and More → Search rank metadata before bounded local user inputs. Check progressive hits beyond 512 picker sources, cancellation, narrow screens, highlighted snippets, explicit three-line F3 peek without opening or resuming, unavailable histories, exclusion of assistant/tool text, retained selection on refresh, ellipsized titles, context shortcuts and shared project labels in Running All. Click the Running scope button or press `a` in Running to toggle all agents for this invocation. Running choices retain the exact local binding and saved choices use ordinary provider lease checks. |
-| P15 | Cursor Agent local CLI conversations | Linux development preview | Linux agent host development preview | CLI discovery, new/resume, Running, stop, saved Preview, rename/star/info, cross-provider search and independent Local/Native history. Check that Sessions and Running stay busy during live Working even after a saved reply, and ignore stale spinners. Confirmed Delete removes only a stopped local CLI store including its prompt history, never its independent transcript. New launches use a Cursor-assigned chat ID. Older unbound panes require the pane process's writable main database. SSH click-to-position applies to the focused live software-caret row. Cursor IDE/cloud chats and W07 are unavailable. Real Linux CLI/tmux evidence for resume, indexing and caret movement; full cross-host interaction remains a manual check. |
+| P15 | Cursor Agent local CLI conversations | Linux development preview | Linux agent host development preview | CLI discovery, new/resume, Running, stop, saved Preview, rename/star/info, cross-provider search and independent Local/Native history. Check that Sessions and Running stay busy during live Working even after a saved reply, and ignore stale spinners. Confirmed Delete can first stop a verified live pane, then remove only its local CLI store and prompt history, never its independent transcript. New launches use a Cursor-assigned chat ID. Older unbound panes require the pane process's writable main database. SSH click-to-position applies to the focused live software-caret row. Cursor IDE/cloud chats and W07 are unavailable. Real Linux CLI/tmux evidence for resume, indexing and caret movement; full cross-host interaction remains a manual check. |
 
 ### Workspace, lifecycle, and configuration
 
@@ -306,8 +306,10 @@ feature:
    before attach and confirm reconnect stays on the chosen host.
 6. Verify lifecycle safety: detach, Soft Quit, hard quit, watchdog failure,
    reconnect, and terminal restoration must not kill or corrupt provider
-   histories. For Cursor Delete, verify a stopped fixture is removed but live,
-   changed or ambiguous stores and saved transcripts survive.
+   histories. For Cursor Delete, verify `d` and the context menu in Sessions
+   and Running. Confirm an exact local pane stops and releases its lease
+   before deletion. Check cancellation, Kill, a new writer, changed or
+   ambiguous stores, shutdown timeouts and transcript preservation.
 7. Update the user contract in `README.md` only when observable behavior or
    limitations change; update architecture invariants when ownership or safety
    changes; update this matrix whenever support scope changes.

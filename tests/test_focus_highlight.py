@@ -1734,6 +1734,7 @@ def test_session_context_menu_preview_uses_space_action():
     app._copy_session_title = MagicMock()
     session = MagicMock()
     session.session_id = "preview-id"
+    session.session_type = "claude"
     session.display_title = "Review layout policy"
 
     app._open_session_context_menu(session)

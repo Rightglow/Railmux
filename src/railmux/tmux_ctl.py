@@ -3360,7 +3360,8 @@ def _set_root_status_control_forwarding(
     for action, key in _ROOT_STATUS_ACTION_KEYS.items():
         dispatch = (
             f"run-shell \"{_tmux_shell_executable()} send-keys -t "
-            f"'#{{{RAILMUX_CONTROLLER_OPTION}}}' {action_keys[action]}\""
+            f"'#{{{RAILMUX_CONTROLLER_OPTION}}}' {action_keys[action]} "
+            '2>/dev/null || :"'
         )
         subprocess.check_call(
             [
@@ -3418,7 +3419,9 @@ def set_root_status_click_forwarding(
             f'{_tmux_shell_executable()} send-keys -l -t '
             f'\'#{{{RAILMUX_CONTROLLER_OPTION}}}\' -- '
             f'{shlex.quote(RAILMUX_COMPACT_PAGE_KEYS[STATUS_ACTION_PAGE_SECONDARY][1])} ;; '
-            'esac"'
+            # The pane can disappear before tmux dispatches the click. On a
+            # failed run-shell tmux would display the full dispatch command.
+            'esac 2>/dev/null || :"'
         )
         subprocess.check_call(
             [

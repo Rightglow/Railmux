@@ -35,7 +35,6 @@ class AgentMode:
     login_shell: bool = False
     prompt_for_auto_run: bool = False
     supports_delete: bool = True
-    delete_running_history: bool = True
 
 
 class ModeRegistry:
@@ -122,7 +121,6 @@ CURSOR_MODE = AgentMode(
     project_source=ProjectSource.CURSOR,
     binary_config_attr="cursor_binary",
     login_shell=True,
-    delete_running_history=False,
 )
 
 DEFAULT_MODE_REGISTRY = ModeRegistry(

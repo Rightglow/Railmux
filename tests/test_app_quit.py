@@ -319,7 +319,10 @@ def test_run_defers_saved_agent_focus_and_reverts_bar_if_setup_raises(monkeypatc
     app._hint_bar = MagicMock()
     app._set_railmux_focus = MagicMock()
     app._defer_startup_sidebar_focus_visual = True
-    teardown = MagicMock()
+    def verify_teardown():
+        assert app._soft_quit_flag is True
+
+    teardown = MagicMock(side_effect=verify_teardown)
     app._teardown_tmux = teardown
 
     monkeypatch.setattr(app_mod.tmux_ctl, "in_tmux", lambda: True)

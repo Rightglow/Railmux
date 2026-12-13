@@ -218,6 +218,30 @@ def test_query_selects_exact_title_but_refresh_keeps_manual_selection():
     choices[1].on_open.assert_not_called()
 
 
+@pytest.mark.parametrize("width", [15, 16, 17, 21, 22, 49])
+def test_quick_open_renders_cjk_query_and_keeps_scope_after_resize(width, tmp_path):
+    source = PromptSource("cursor", "demo", tmp_path / "demo")
+    choice = SessionChoice(("running", "cursor", "demo"), "Review", "Cursor",
+                           "app", "Running", Mock(), source=source)
+    modal = QuickOpen([choice], Mock(), "Pane 1")
+    text = "如何调整终端配色和字号"
+    modal._prompts[source] = prompt_search.Prompts((text,), text.lower())
+    size = (width, 15)
+    modal.render(size, True)
+    for key in "终端配色":
+        modal.keypress(size, key)
+        assert modal.render(size, True).cursor is not None
+    assert modal._selected() == choice
+    modal.keypress(size, "tab")
+    assert modal._selected() == choice  # Running
+    wide = b"\n".join(modal.render((52, 15), True).text)
+    assert b"< Running" in wide
+    modal.render(size, True)
+    assert modal._edit.edit_text == "终端配色"
+    modal.keypress(size, "enter")
+    choice.on_open.assert_called_once()
+
+
 def test_input_hits_rank_after_titles_and_open_exact_live_pane(tmp_path, monkeypatch):
     app = App.__new__(App)
     app._active_mode_key = "cursor"

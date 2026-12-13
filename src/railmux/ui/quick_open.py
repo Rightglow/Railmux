@@ -282,6 +282,11 @@ class QuickOpen(urwid.WidgetWrap):
         self._caption = urwid.Text("", wrap="ellipsis")
         self._compact = False
         self._scope = urwid.Button("", on_press=lambda _button: self._advance())
+        self._scope_chip = urwid.AttrMap(self._scope, "scope_chip_all", "focus")
+        self._query_row = urwid.Columns([
+            self._edit,
+            (12, self._scope_chip),
+        ])
         self._rows = urwid.SimpleFocusListWalker([])
         self._list = urwid.ListBox(self._rows)
         self._shown: list[SessionChoice] = []
@@ -291,10 +296,7 @@ class QuickOpen(urwid.WidgetWrap):
         self._active_row: _ResultRow | _CommandRow | None = None
         header = urwid.Pile([
             self._caption,
-            urwid.Columns([
-                self._edit,
-                (12, urwid.AttrMap(self._scope, "scope_chip_all", "focus")),
-            ]),
+            self._query_row,
             urwid.AttrMap(urwid.Divider("─"), "pane"),
         ])
         header.focus_position = 1
@@ -319,6 +321,16 @@ class QuickOpen(urwid.WidgetWrap):
         self._rebuild("")
 
     def render(self, size, focus=False):
+        # On a narrow modal the fixed chip can leave just one or two columns
+        # for Edit. Urwid can raise when clipping a double-width glyph in that
+        # space. Tab still changes scope when there is no room for the button.
+        chip_visible = size[0] >= 22
+        if chip_visible != (len(self._query_row.contents) == 2):
+            if chip_visible:
+                self._query_row.contents.append((self._scope_chip, self._query_row.options("given", 12)))
+            else:
+                self._query_row.focus_position = 0
+                del self._query_row.contents[1]
         compact = size[0] < 52
         if compact != self._compact:
             self._compact = compact

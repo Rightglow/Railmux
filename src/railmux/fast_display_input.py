@@ -877,6 +877,9 @@ class CursorPrompt:
     target: int
 
 
+_CURSOR_MODEL_ROW_RE = re.compile(r"  \S.* \d+(?:\.\d+)?[KM](?: \S.*)?")
+
+
 def cursor_prompt(source: SelectionSource, event: SgrMouseEvent) -> CursorPrompt | None:
     """Locate Cursor's software caret, not the hidden terminal output cursor."""
     route = source.route
@@ -905,7 +908,7 @@ def cursor_prompt(source: SelectionSource, event: SgrMouseEvent) -> CursorPrompt
         return None
 
     # Cursor shows up to six input rows between blank padding, followed by
-    # the model/mode strip and working directory. Never match quoted output.
+    # its mode, model, and working directory. Never match quoted output.
     start = max(y - 6, 0)
     cells, _ = _pane_rows(source, start=start, end=y + 10)
     lines = [_row_text(row).rstrip() for row in cells]
@@ -921,9 +924,18 @@ def cursor_prompt(source: SelectionSource, event: SgrMouseEvent) -> CursorPrompt
     if bottom + 4 >= len(lines) or any(lines[bottom + 1:bottom + 3]):
         return None
     footer = lines[bottom + 3]
-    if (not footer.startswith("  ") or not lines[bottom + 4].startswith("  /")
-            or not (" · " in footer or "  " in footer.strip())
-            or any(lines[bottom + 5:])):
+    workdir_row = bottom + 4
+    if footer in ("  Ask (shift+tab to cycle)", "  Plan (shift+tab to cycle)"):
+        model = lines[workdir_row]
+        if not model.startswith("  ") or model[2] in " /":
+            return None
+        workdir_row += 1
+    elif not footer.startswith("  ") or not (
+        " · " in footer or "  " in footer.strip() or _CURSOR_MODEL_ROW_RE.fullmatch(footer)
+    ):
+        return None
+    if (workdir_row >= len(lines) or not lines[workdir_row].startswith("  /")
+            or any(lines[workdir_row + 1:])):
         return None
     prompt = "\n".join(lines[top:bottom + 1])
     if any(token in prompt for token in (

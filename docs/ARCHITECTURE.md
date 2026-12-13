@@ -971,9 +971,20 @@ prompt and footer takes precedence over an intermediate saved reply. Ignore
 older output and fall back to indexed activity when the live state is unclear.
 An unindexed pane can display activity but never gain a chat identity from it.
 
-Confirmed deletion is limited to stopped local CLI stores. The background
-transaction holds the shared chat lease, checks the indexed store identity
-and workspace again, and requires exclusive file locks before removal.
+Delete in Sessions or Running must distinguish a stopped chat from a resolved
+live chat before confirmation. A stopped confirmation cannot authorize a
+later launch. A live confirmation binds the resolved marker, workspace,
+chat ID and indexed store. Revalidate after returning the displayed pane
+home and before stopping the single marked pane. Require a matching live
+lease owner or a verified writer under a newly acquired reservation; a
+conflicting writer always vetoes the stop. Wait for all captured processes
+to exit and acquire the lease normally if the pane previously held it.
+Never delete on timeout, changed ownership or changed store signatures.
+Kill and unresolved stop-only confirmations do not delete history.
+
+Only a stopped store can be removed. The background transaction holds the
+shared chat lease, checks the indexed store identity and workspace again,
+and requires exclusive file locks before removal.
 The Cursor home itself can be redirected, but its resolved location must
 remain stable. Observable open descriptors veto deletion. Restricted access
 to other processes' descriptors does not substitute for or waive the lease
@@ -993,10 +1004,12 @@ scrolling stays native.
 
 For an unmodified click on a focused live SSH prompt, the client recognizes
 Cursor's inverse software caret on the clicked row, inside the padded editor
-above its model and directory lines. A caret past the trimmed text proves
-trailing input spaces. Links and frozen views in other panes do not veto the
-click. Each step rechecks pane identity and focus; only an unchanged immutable
-screen can reuse the decoded caret. It counts wide cells once and sends
+above its model and directory lines. Ask and Plan can display mode and model
+on one line or two, while Agent can show just the model with its context size.
+A caret past the trimmed text proves trailing input spaces. Links and frozen
+views in other panes do not veto the click. Each step rechecks pane identity
+and focus; only an unchanged immutable screen can reuse the decoded caret.
+It counts wide cells once and sends
 individual paced arrows because the CLI can merge a batch into a single key.
 Bound in-flight movement and cancel on new input, route or content changes,
 resize, backpressure or disconnect. Native mouse, links and selection win.

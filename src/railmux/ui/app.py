@@ -662,6 +662,7 @@ class _DeleteTask:
     claude_home: Path
     lease_claim: session_lease.LeaseClaim | None = None
     cursor_session: cursor_index.CursorSession | None = None
+    cursor_marker: orphan_marker.Marker | None = None
 
 
 @dataclass(frozen=True)
@@ -12026,7 +12027,7 @@ class App:
         if session is None:
             self._set_status("No session selected.")
             return
-        r = self._by_session_id(session.session_id)
+        r = self._by_session_id(session.session_id, provider=session.session_type)
         if r is None:
             self._set_status(f"'{session.display_title}' is not running.")
             return
@@ -12067,6 +12068,16 @@ class App:
                 if r is not None and not r.is_legacy else None
             )
             project = r.project if r else None
+            if r is not None and r.session_type == "cursor" and r.is_placeholder:
+                session_id = None
+            if r is not None and r.session_type == "cursor" and session_id:
+                session = self._find_session_meta(session_id, project, "cursor")
+                if (session is None or r.orphan is None
+                        or entry.identity_token != r.orphan.creation_token):
+                    self._set_status("Cannot verify this Cursor chat. Use Kill to stop only.", "warn")
+                    return
+                self._do_context_delete(session)
+                return
             if session_id:
                 lineage_count = (
                     len(self._codex_lineage_ids(session_id))
@@ -12091,7 +12102,9 @@ class App:
         else:
             self._set_status("Use d on a session row or running-entry row to delete.")
 
-    def _do_delete_session(self, session: SessionMeta) -> None:
+    def _do_delete_session(
+        self, session: SessionMeta, cursor_marker: orphan_marker.Marker | None = None,
+    ) -> None:
         """Commit the confirmed provider-specific cleanup."""
         self._close_modal()
         if not self._modes().resolve(session.session_type).supports_delete:
@@ -12104,6 +12117,7 @@ class App:
             label=session.display_title,
             session_type=session.session_type,
             cursor_session=session if isinstance(session, cursor_index.CursorSession) else None,
+            cursor_marker=cursor_marker,
         )
 
     def _do_kill_running(self, tmux_name: str, session_id: str | None,
@@ -12123,7 +12137,9 @@ class App:
             self._set_status("Kill refused: running session changed.", "error")
             return
         mode = self._modes().resolve(r.session_type)
-        if r.is_legacy or not mode.supports_delete or not mode.delete_running_history:
+        # Cursor store deletion requires a snapshot captured before confirmation.
+        # Unresolved entries only ever offered a stop-only confirmation.
+        if r.is_legacy or not mode.supports_delete or r.session_type == "cursor":
             self._kill_tmux_session(tmux_name, r.label, identity_token)
             return
         session_type = r.session_type
@@ -12151,7 +12167,9 @@ class App:
                         if r.tmux_name == tmux_name]:
                 del self._running[key]
 
-    def _cursor_delete_ready(self, session: SessionMeta) -> bool:
+    def _cursor_delete_ready(
+        self, session: SessionMeta, marker: orphan_marker.Marker | None = None,
+    ) -> bool:
         index = self._cursor_index
         current = (index.snapshot or {}).get(session.session_id)
         if (not isinstance(session, cursor_index.CursorSession)
@@ -12167,12 +12185,23 @@ class App:
             cursor_index.placeholder_chat_id(r.key)
             for r in self._running.values() if r.session_type == "cursor" and r.is_placeholder
         }
-        if self._by_session_id(session.session_id) is not None or session.session_id in pending:
+        live = [r for r in self._running.values() if r.session_type == "cursor"
+                and r.logical_session_id == session.session_id]
+        if marker is None and (live or session.session_id in pending):
             self._set_status("Stop the Cursor chat before deleting it.", "warn")
             return False
-        if None in pending:
+        if None in pending or session.session_id in pending:
             self._set_status("Stop unresolved Cursor panes before deleting saved chats.", "warn")
             return False
+        if marker is not None:
+            if (len(live) != 1 or live[0].is_placeholder or live[0].is_legacy
+                    or live[0].orphan != marker or live[0].tmux_name != marker.tmux_name
+                    or marker.phase != "resolved" or marker.mode_key != "cursor"
+                    or marker.session_id != session.session_id or marker.cwd != session.project.real_path
+                    or self._exact_running_pane(live[0]) is None):
+                self._set_status("Delete refused: Cursor pane identity changed.", "error")
+                return False
+            return True
         if session.status != "idle" or current.status != "idle":
             self._set_status("Cursor chat may still be active. Try again later.", "warn")
             return False
@@ -12184,7 +12213,8 @@ class App:
                          label: str = "",
                          session_type: str = "claude",
                          identity_token: str | None = None,
-                         cursor_session: cursor_index.CursorSession | None = None) -> None:
+                         cursor_session: cursor_index.CursorSession | None = None,
+                         cursor_marker: orphan_marker.Marker | None = None) -> None:
         """Prepare an exact cleanup transaction, then run it off the UI thread.
 
         Display ownership and immutable tmux identity are validated here on the
@@ -12199,8 +12229,11 @@ class App:
                     or tmux_name is not None):
                 self._set_status("Delete refused: uncertain Cursor identity.", "error")
                 return
-            if not self._cursor_delete_ready(cursor_session):
+            if not self._cursor_delete_ready(cursor_session, cursor_marker):
                 return
+            if cursor_marker is not None:
+                tmux_name = cursor_marker.tmux_name
+                identity_token = cursor_marker.creation_token
 
         # Paint the closed confirmation and durable progress message before
         # even the bounded tmux preparation probes run. This makes Enter feel
@@ -12209,8 +12242,8 @@ class App:
         self._set_status(self._delete_progress_text, "info", force=True)
         self._redraw_focus_state_now()
 
-        if tmux_name is None and session_id is not None:
-            r = self._by_session_id(session_id)
+        if tmux_name is None and session_id is not None and session_type != "cursor":
+            r = self._by_session_id(session_id, provider=session_type)
             tmux_name = r.tmux_name if r else None
         writer_pids: tuple[int, ...] = ()
         owned = self._by_tmux(tmux_name) if tmux_name is not None else None
@@ -12221,6 +12254,10 @@ class App:
                     "Kill refused: the marked tmux identity changed", "error")
                 return
             exact_pane = self._exact_running_pane(owned)
+        if cursor_marker is not None and (
+                owned is None or owned.orphan != cursor_marker or exact_pane is None):
+            self._set_status("Delete refused: Cursor pane identity changed.", "error", force=True)
+            return
         if owned is not None and owned.is_legacy:
             self._set_status(
                 "Deleting legacy history is disabled; use Kill, then restart "
@@ -12371,6 +12408,7 @@ class App:
                 self, "_claude_home", Path.home() / ".claude"),
             lease_claim=delete_lease,
             cursor_session=cursor_session,
+            cursor_marker=cursor_marker,
         )
         if exact_pane is not None and writer_pids:
             self._delete_progress_text = "Stopping the running session before deleting…"
@@ -12421,16 +12459,7 @@ class App:
     def _execute_delete_task(self, task: _DeleteTask) -> _DeleteResult:
         """Perform blocking exact kill and provider cleanup without UI state."""
         if task.session_type == "cursor":
-            session = task.cursor_session
-            if (session is None or task.pane_identity is not None or task.lease_claim is None
-                    or task.session_id != session.session_id):
-                return _DeleteResult(task, "Delete refused: uncertain Cursor identity.", "error")
-            try:
-                cursor_delete.delete_local_chat(task.lease_claim.root, session)
-            except (OSError, ValueError) as exc:
-                return _DeleteResult(task, f"Cursor delete failed: {exc}", "error")
-            return _DeleteResult(task, f"Deleted local Cursor chat: {task.label}",
-                                 views_changed=True)
+            return self._execute_cursor_delete(task)
         if task.pane_identity is not None:
             killed = tmux_ctl.kill_session_identity(task.pane_identity)
             still_alive = tmux_ctl.exact_pane_alive(task.pane_identity)
@@ -12455,6 +12484,65 @@ class App:
         if task.session_type == "devin":
             return self._execute_devin_delete(task)
         return self._execute_claude_delete(task)
+
+    @staticmethod
+    def _execute_cursor_delete(task: _DeleteTask) -> _DeleteResult:
+        """A live confirmation authorizes one marked pane, never a new writer."""
+        session, marker, pane = task.cursor_session, task.cursor_marker, task.pane_identity
+        if (session is None or task.session_id != session.session_id
+                or (marker is None) != (pane is None)):
+            return _DeleteResult(task, "Delete refused: uncertain Cursor identity.", "error")
+        root = cursor_index.home()
+        claim = task.lease_claim
+        if claim is not None and (claim.root != root or claim.provider != "cursor"
+                                  or claim.session_ids != (session.session_id,)):
+            return _DeleteResult(task, "Delete refused: Cursor lease changed.", "error")
+        stopped = False
+        try:
+            if marker is not None and pane is not None:
+                if (marker.mode_key != "cursor" or marker.phase != "resolved"
+                        or marker.session_id != session.session_id or marker.cwd != session.project.real_path
+                        or not orphan_marker.same_live_tmux(marker, pane)
+                        or pane.pane_pid not in task.writer_pids):
+                    raise ValueError("Cursor process identity changed.")
+                cursor_delete.verify_store(root, session)
+                pids = (pane.pane_pid, *tmux_ctl.descendant_pids(pane.pane_pid))
+                writers = cursor_index.open_chat_ids(pids, root)
+                if writers and writers != {session.session_id}:
+                    raise ValueError("Cursor is writing a different chat.")
+                if claim is not None and not writers:
+                    raise ValueError("Cannot verify the Cursor writer. Stop it with Kill first.")
+                if claim is None:
+                    owner = session_lease.active_owner(root, "cursor", (session.session_id,))
+                    if owner is None or not session_lease.owner_matches_pane(
+                            owner, pane.pane_id, pane.pane_pid):
+                        raise ValueError("Cursor lease owner changed.")
+                topology = tmux_ctl.session_topology(marker.tmux_session_id)
+                saved = orphan_marker.decode(tmux_ctl.show_session_user_option(
+                    marker.tmux_session_id, orphan_marker.OPTION_NAME))
+                if topology is None or topology.single_live_pane != pane or saved != marker:
+                    raise ValueError("Cursor pane changed.")
+                if not tmux_ctl.kill_session_identity(pane):
+                    raise ValueError("Could not stop the confirmed Cursor pane.")
+                if not tmux_ctl.wait_for_processes_exit(
+                        tuple(set(task.writer_pids).union(pids)), timeout=_DELETE_WRITER_EXIT_TIMEOUT_S
+                ) or tmux_ctl.exact_pane_alive(pane):
+                    raise ValueError("Cursor is still shutting down. History kept.")
+                stopped = True
+                if claim is None:
+                    # The pane's lease is not ours. Reacquire normally after exit.
+                    claim = session_lease.acquire(root, "cursor", (session.session_id,))
+            if claim is None:
+                raise ValueError("Cursor lease unavailable.")
+            cursor_delete.delete_local_chat(root, session, stopped_by_us=stopped)
+        except (OSError, ValueError, session_lease.LeaseError) as exc:
+            prefix = "Cursor stopped; delete failed" if stopped else "Cursor delete failed"
+            return _DeleteResult(task, f"{prefix}: {exc}", "error", remove_running=stopped)
+        finally:
+            if claim is not None and claim is not task.lease_claim:
+                claim.close()
+        return _DeleteResult(task, f"Deleted local Cursor chat: {task.label}",
+                             remove_running=stopped, views_changed=True)
 
     def _execute_devin_delete(self, task: _DeleteTask) -> _DeleteResult:
         """Delete one Devin session via ``devin rm`` in the worker."""
@@ -12623,7 +12711,11 @@ class App:
             self._delete_thread = None
 
         task = result.task
-        if result.remove_running:
+        if result.remove_running and task.cursor_marker is not None:
+            running = self._by_tmux(task.cursor_marker.tmux_name)
+            if running is not None and running.orphan == task.cursor_marker:
+                self._running.pop(running.key, None)
+        elif result.remove_running:
             self._forget_running(task.session_id, task.tmux_name)
         if result.claude_path_changed and task.jsonl_path is not None:
             invalidate_session(task.jsonl_path)
@@ -12953,7 +13045,7 @@ class App:
         if self._railmux_pane_id:
             tmux_ctl.select_pane(self._railmux_pane_id)
         self._sessions_pane.set_selected_session(session.session_id)
-        r = self._by_session_id(session.session_id)
+        r = self._by_session_id(session.session_id, provider=session.session_type)
         is_alive = r is not None and not r.is_placeholder
         is_starred = bool(
             self._session_identity_ids(session) & self._favorites.get_ids())
@@ -12981,7 +13073,7 @@ class App:
              lambda s=session: self._do_context_term(s)),
         ]
         mode = self._modes().resolve(session.session_type)
-        if mode.supports_delete and (not is_alive or mode.delete_running_history):
+        if mode.supports_delete:
             items.append((_context_menu_label("Delete", "d"),
                           lambda s=session: self._do_context_delete(s)))
         menu = ContextMenu(items, on_close=self._close_modal)
@@ -13099,7 +13191,7 @@ class App:
         self._set_status(f"{label} {session.display_title}")
 
     def _do_context_kill(self, session: SessionMeta) -> None:
-        r = self._by_session_id(session.session_id)
+        r = self._by_session_id(session.session_id, provider=session.session_type)
         if r is not None:
             self._kill_tmux_session(
                 r.tmux_name, session.display_title,
@@ -13213,17 +13305,22 @@ class App:
         if not mode.supports_delete:
             self._set_status(f"Saved {mode.label} session deletion is unavailable.", "tip")
             return
-        if session.session_type == "cursor" and not self._cursor_delete_ready(session):
-            return
+        marker = None
+        if session.session_type == "cursor":
+            running = self._by_session_id(session.session_id, provider="cursor")
+            marker = running.orphan if running is not None else None
+            if not self._cursor_delete_ready(session, marker):
+                return
         title = session.display_title
-        detail = provider_adapter.adapter_for(
-            session.session_type
-        ).delete_session_detail(len(self._session_identity_ids(session)))
+        adapter = provider_adapter.adapter_for(session.session_type)
+        detail = (adapter.delete_running_detail(1) if marker is not None else
+                  adapter.delete_session_detail(len(self._session_identity_ids(session))))
         modal = DeleteConfirmModal(
-            action="Delete local Cursor chat" if session.session_type == "cursor" else "Delete session",
+            action=("Stop and delete local Cursor chat" if marker is not None else
+                    "Delete local Cursor chat" if session.session_type == "cursor" else "Delete session"),
             session_name=title,
             detail=detail,
-            on_confirm=lambda s=session: self._do_delete_session(s),
+            on_confirm=lambda: self._do_delete_session(session, marker),
             on_cancel=self._close_modal,
         )
         self._show_delete_confirm(modal)
@@ -14064,6 +14161,11 @@ class App:
         except KeyboardInterrupt:
             # Ctrl-C / SIGINT — fall through to teardown.
             pass
+        except Exception:
+            # A controller error is not a confirmed hard quit. Return the
+            # displayed panes home and release bindings, but leave agents alive.
+            self._soft_quit_flag = True
+            raise
         finally:
             # Always clean up tmux, regardless of how (or how early) we exited.
             self._teardown_tmux()

@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.4.dev6] - 2026-12-13
+
+### Changed
+
+- Use `d` or right-click **Delete** to stop and delete a verified running
+  Cursor chat in one confirmation. `k` still stops without deleting.
+
+### Fixed
+
+- Keep Search usable with wide characters in very narrow sidebars. Use Tab
+  to change scope when the scope button does not fit.
+- Preserve running agents if the sidebar raises an unexpected error. Ignore
+  stale status clicks without printing the tmux dispatch command.
+- Move the Cursor input caret on SSH clicks with the footer layouts used by
+  Agent, Ask, and Plan mode.
+
 ## [0.5.4.dev5] - 2026-12-13
 
 ### Added
@@ -4214,6 +4230,7 @@ made after 0.2.21.
 - Initial PyPI release under the Railmux name.
 
 [Unreleased]: https://github.com/Rightglow/Railmux/compare/v0.5.3...HEAD
+[0.5.4.dev6]: https://github.com/Rightglow/Railmux/compare/v0.5.4.dev5...v0.5.4.dev6
 [0.5.4.dev4]: https://github.com/Rightglow/Railmux/compare/v0.5.4.dev3...v0.5.4.dev4
 [0.5.4.dev3]: https://github.com/Rightglow/Railmux/compare/v0.5.4.dev2...v0.5.4.dev3
 [0.5.4.dev2]: https://github.com/Rightglow/Railmux/compare/v0.5.4.dev1...v0.5.4.dev2

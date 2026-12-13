@@ -1112,6 +1112,7 @@ def test_root_status_click_scopes_ranges_and_dispatches_actions():
     assert "railmux-page-2) tmux send-keys -l" in argv[8]
     for _key, sequence in tmux_ctl.RAILMUX_COMPACT_PAGE_KEYS.values():
         assert sequence in argv[8]
+    assert argv[8].endswith('esac 2>/dev/null || :"')
     assert argv[-1] == "select-window -t ="
 
 
@@ -1143,6 +1144,7 @@ def test_tmux_37_status_controls_receive_dedicated_mouse_bindings():
     assert "send-keys" in calls[3][8] and " F6" in calls[3][8]
     assert "send-keys" in calls[4][8] and " F9" in calls[4][8]
     assert "send-keys" in calls[5][8] and " F10" in calls[5][8]
+    assert all(argv[8].endswith('2>/dev/null || :"') for argv in calls[1:])
     assert all(
         "railmux-status-pane-v1-owner123" in argv[7]
         for argv in calls[1:]

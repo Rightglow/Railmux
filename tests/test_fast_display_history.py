@@ -2477,19 +2477,20 @@ def test_devin_click_cursor_input_end_to_end_with_selection_source():
 
 def _cursor_click(text="hello 世界 world", *, caret=14, click=5, footer="  /work",
                   focus="%9", mouse=False, drag=False, visible=False,
-                  model="  Model · 12%                 Ask", trailing=""):
+                  model="  Model · 12%                 Ask", mode="", trailing=""):
     from railmux.fast_display_input import LocalTextSelection
 
     # The real Cursor CLI hides the terminal cursor below the editor and
     # draws an inverse character (an inverse blank at the end of the line).
     line = ("  → " + text[:caret] + "\x1b[0;7;39;48;5;7m" + (text[caret:caret + 1] or " ")
             + "\x1b[0;39;48;5;7m" + text[caret + 1:])
-    rows = ("", line, "", "", model, footer, trailing)
+    footer_rows = (mode, model, footer) if mode else (model, footer)
+    rows = ("", line, "", "", *footer_rows, trailing)
     route = HistorySnapshot(1, "%9", 10, 2, 40, len(rows), (b"",) * len(rows),
                             mouse_forwardable=mouse, route_generation=8)
     view = LocalHistoryView()
     view.visible_routes = (route,)
-    screen = AppliedScreen(50, 9, 10, 8, visible, TerminalMode.NONE,
+    screen = AppliedScreen(50, 2 + len(rows), 10, 1 + len(rows), visible, TerminalMode.NONE,
                            (b"", b"") + tuple(b" " * 10 + row.encode() for row in rows), (), False)
     selection = LocalTextSelection()
     press = SgrMouseEvent(b"", 0, 15 + click, 4, True)
@@ -2529,7 +2530,14 @@ def test_cursor_click_cancels_on_changed_draft_focus_or_expiry():
 
 
 @pytest.mark.parametrize("link_in_editor", [False, True])
-def test_cursor_click_after_typed_space_through_vt_and_wire_with_sibling_history(link_in_editor):
+@pytest.mark.parametrize("footer_rows", [
+    ("  Model · Ask",),
+    ("  Ask (shift+tab to cycle)", "  GPT-5.4 272K Low"),
+    ("  GPT-5.4 272K Low",),
+])
+def test_cursor_click_after_typed_space_through_vt_and_wire_with_sibling_history(
+    link_in_editor, footer_rows,
+):
     from railmux.fast_display_input import LocalTextSelection
     from railmux.terminal_screen import ScreenProducer
 
@@ -2539,10 +2547,12 @@ def test_cursor_click_after_typed_space_through_vt_and_wire_with_sibling_history
     close = "\033]8;;\033\\"
     draft = "  → hello 世界 "
     editor = link + draft + close if link_in_editor else draft
+    footer = "".join(
+        f"\033[{y};21H{row}" for y, row in enumerate((*footer_rows, "  /example"), 7)
+    )
     producer.feed((
         f"\033[?25l\033[4;1H{link}other{close}\033[4;21H{editor}"
-        "\033[1;7;48;5;59m \033[0m\033[7;21H  Model · Ask"
-        "\033[8;21H  /example\033[10;21H"
+        f"\033[1;7;48;5;59m \033[0m{footer}\033[10;21H"
     ).encode())
     frame, = ClientScreenUpdateDecoder().feed(encode_update(producer.take_update()))
     screen = ScreenModel().apply(frame, os.terminal_size((70, 10)))
@@ -2589,6 +2599,10 @@ def test_cursor_trailing_space_movement_survives_caret_redraw():
     {"text": "Add a follow-up", "caret": 0}, {"text": "[Image #1]", "caret": 3},
     {"visible": True}, {"footer": "  unrelated output"}, {"focus": "%8"},
     {"model": "  unrelated output"}, {"trailing": "  more output"},
+    {"mode": "  Ask (shift+tab to cycle)", "model": ""},
+    {"mode": "  Ask (shift+tab to cycle)", "model": "  /other"},
+    {"mode": "  Ask (shift+tab to cycle)", "trailing": "  more output"},
+    {"mode": "  unrelated output", "model": "  GPT-5.4 272K Low"},
     {"mouse": True}, {"drag": True}, {"text": "https://example.org", "caret": 19},
 ])
 def test_cursor_click_leaves_other_pointer_owners_alone(options):

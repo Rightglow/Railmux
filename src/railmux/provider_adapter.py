@@ -147,8 +147,11 @@ def _cursor_delete_detail(_lineage_count: int) -> str:
     )
 
 
-def _cursor_kill_detail(_lineage_count: int) -> str:
-    return "The detached tmux session will be killed. Its Cursor chat is retained."
+def _cursor_running_delete_detail(_lineage_count: int) -> str:
+    return (
+        "Stop this Cursor session and permanently delete its local CLI chat and prompt history.\n"
+        "Saved transcripts, IDE and cloud chats are kept."
+    )
 
 
 def _file_delete_detail(lineage_count: int) -> str:
@@ -271,7 +274,7 @@ CURSOR_ADAPTER = ProviderAdapter(
     lease_root=_cursor_lease_root,
     preview_path=_claude_preview,
     delete_session_detail=_cursor_delete_detail,
-    delete_running_detail=_cursor_kill_detail,
+    delete_running_detail=_cursor_running_delete_detail,
 )
 
 PROVIDER_ADAPTERS: dict[str, ProviderAdapter] = {
