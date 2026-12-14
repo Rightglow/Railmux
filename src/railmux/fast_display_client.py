@@ -759,6 +759,13 @@ class TerminalSurface:
     def set_physical_size(self, size: os.terminal_size) -> None:
         """Set the local viewport without changing the remote screen geometry."""
         self.physical_size = size
+        # A width change reflows the remote layout. The emulator would clamp
+        # the old column to its right edge until the resize keyframe arrives.
+        if (self._last_screen is not None and self._last_screen.width != size.columns
+                and self._painted_cursor_visible):
+            self.stream.write(b"\033[?25l")
+            self.stream.flush()
+            self._painted_cursor_visible = False
 
     def _projection(self, screen_height: int) -> tuple[int, int]:
         visible_height = screen_height
@@ -1289,12 +1296,22 @@ class TerminalSurface:
         force_visibility: bool = False,
     ) -> None:
         cursor_in_projection = (
-            visible_height is None
-            or projection_top <= screen.cursor_y < projection_top + visible_height
+            (self.physical_size is None or screen.width == self.physical_size.columns)
+            and (visible_height is None
+                 or projection_top <= screen.cursor_y < projection_top + visible_height)
+        )
+        # Local feedback clears the entire right half, including the padding
+        # before the clickable text. Status bounds use physical one-based rows.
+        status = self._local_status_bounds
+        covered_by_status = (
+            status is not None
+            and screen.cursor_y - projection_top + 1 == status[0]
+            and screen.cursor_x >= status[2] // 2
         )
         visible = bool(
             screen.cursor_visible
             and cursor_in_projection
+            and not covered_by_status
             and not self._cursor_is_covered(screen, overlays)
         )
         rendered.extend(

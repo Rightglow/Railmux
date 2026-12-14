@@ -840,6 +840,48 @@ def test_terminal_surface_stable_cursor_visibility_is_not_reasserted_per_patch()
     assert b"\033[2J" not in stream.getvalue()
 
 
+def test_resize_hides_stale_cursor_until_matching_frame():
+    model = ScreenModel()
+    size = os.terminal_size((80, 24))
+    screen = model.apply(replace(_keyframe(width=80, height=24), cursor_x=71), size)
+    stream = io.BytesIO()
+    surface = TerminalSurface(stream)
+    surface.set_physical_size(size)
+    surface.paint(screen)
+    stream.seek(0)
+    stream.truncate()
+
+    narrow = os.terminal_size((48, 24))
+    surface.set_physical_size(narrow)
+    assert stream.getvalue() == b"\033[?25l"
+    surface.show_local_status("Resizing")
+    surface.reassert_cursor()
+    assert b"\033[1;72H" not in stream.getvalue()
+    assert b"\033[?25h" not in stream.getvalue()
+
+    fresh = model.apply(replace(_keyframe(2, 48, 24), cursor_x=47), narrow)
+    surface.paint(fresh)
+    assert stream.getvalue().endswith(b"\033[1;48H\033[?25h")
+
+
+def test_local_status_masks_cursor_only_inside_replaced_cells():
+    size = os.terminal_size((40, 4))
+    screen = ScreenModel().apply(_keyframe(width=40, height=4), size)
+    stream = io.BytesIO()
+    surface = TerminalSurface(stream)
+    surface.set_physical_size(size)
+    screen = replace(screen, cursor_x=20, cursor_y=3)
+    surface.paint(screen)
+    surface.show_local_status("Copied")
+    assert stream.getvalue().endswith(b"\033[?25l")
+    surface.paint(replace(screen, cursor_x=19))
+    assert stream.getvalue().endswith(b"\033[4;20H\033[?25h")
+    surface.paint(screen)
+    surface.clear_local_status()
+    surface.paint(screen)
+    assert stream.getvalue().endswith(b"\033[4;21H\033[?25h")
+
+
 def test_terminal_surface_projects_short_local_viewport_from_logical_bottom():
     screen = ScreenModel().apply(
         ClientScreenUpdateDecoder().feed(

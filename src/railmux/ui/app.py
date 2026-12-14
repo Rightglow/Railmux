@@ -150,6 +150,10 @@ _STATUS_RED = "#ff5f5f"
 _STATUS_CYAN = "#00e5ff"
 _TERMINAL_COLORS = 2**24
 _CODEX_ROLLOUT_PROBE_TTL_S = 2.0
+_CODEX_TERMINAL_WAIT = re.compile(
+    r"^[•◦] Waiting for background terminal \((?:\d+[hms] )*\d+s • esc to interrupt\)"
+    r"(?: ·|$)"
+)
 _DEVIN_STATUS_PROBE_TTL_S = 1.0
 _CURSOR_STATUS_PROBE_TTL_S = 1.0
 _DELETE_WRITER_EXIT_TIMEOUT_S = 10.0
@@ -624,6 +628,7 @@ class _Running:
     lease_anchor_ids: frozenset[str] = frozenset()
     lease_session_ids: frozenset[str] = frozenset()
     lease_warning: str | None = None
+    codex_wait_probe: tuple[str, float, bool] | None = None
     lease_recheck_at: float = 0.0
     lease_repair_thread: threading.Thread | None = None
     lease_repair_started_at: float | None = None
@@ -10344,6 +10349,9 @@ class App:
             if "busy" in statuses:
                 return "busy"
             if "blocked" in statuses:
+                if (meta.status == "blocked" and meta.pending_tool
+                        and self._codex_waiting_for_terminal(r)):
+                    return "busy"
                 return "blocked"
 
         if (meta.session_type == "devin"
@@ -10438,6 +10446,31 @@ class App:
         if base == "idle" and running.tmux_name in unread:
             return "done"
         return base
+
+    def _codex_waiting_for_terminal(self, running: _Running) -> bool:
+        """Code-mode exec can wrap a terminal poll without a write_stdin record."""
+        target = self._display_transport().displayed_real_pane(
+            running.tmux_name) or running.tmux_name
+        now = time.monotonic()
+        cached = running.codex_wait_probe
+        if (cached and cached[0] == target
+                and now - cached[1] < _CODEX_ROLLOUT_PROBE_TTL_S):
+            return cached[2]
+
+        lines = tmux_ctl.capture_pane_visible(target) or []
+        # Stop at the first substantive row above the current composer.
+        # Older output can quote a spinner while an approval is open.
+        footer = iter(reversed(lines[-16:]))
+        waiting = False
+        if any(line.lstrip().startswith("›") for line in footer):
+            for line in footer:
+                text = line.strip()
+                if not text or text.startswith(("└", "─")):
+                    continue
+                waiting = bool(_CODEX_TERMINAL_WAIT.match(text))
+                break
+        running.codex_wait_probe = (target, now, waiting)
+        return waiting
 
     def _codex_rollout_ids(
         self,

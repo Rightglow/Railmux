@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.4.dev7] - 2026-12-14
+
+### Fixed
+
+- Hide the SSH cursor during width changes until the new layout arrives and
+  while local feedback covers its position on the status bar.
+- Keep Codex yellow while its live status shows an interruptible background
+  terminal wait, including long polls wrapped in code-mode calls.
+
 ## [0.5.4.dev6] - 2026-12-13
 
 ### Changed

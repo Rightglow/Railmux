@@ -197,6 +197,38 @@ def test_effective_status_codex_pending_skips_claude_child_probe(app, monkeypatc
     assert a._effective_status(meta) == "blocked"
 
 
+@pytest.mark.parametrize("marker", ["•", "◦"])
+def test_codex_live_wait_refines_aged_tool_until_approval(app, monkeypatch, marker):
+    a, running_type = app
+    a._running[_UID] = running_type(
+        key=_UID, tmux_name="cx-x", label="l", session_type="codex")
+    meta = SessionMeta(
+        project=None, session_id=_UID, jsonl_path=Path("/primary"),
+        title="t", message_count=1, token_total=1, last_mtime=1.0,
+        status="blocked", pending_tool=True, session_type="codex",
+    )
+    probes = {"cx-x": {_UID}}
+    frame = [
+        f"{marker} Waiting for background terminal (3m 29s • esc to interrupt)"
+        " · 1 background terminal running",
+        "  └ sleep 30", "  └ Tip: example", "", "› Ask Codex to do anything",
+        "", "  GPT-example medium · project", "  ← for agents · ? for shortcuts",
+    ]
+    captures = []
+    monkeypatch.setattr(
+        tmux_ctl, "capture_pane_visible", lambda target: captures.append(target) or frame)
+    target = "%42"
+    monkeypatch.setattr(a._display_transport(), "displayed_real_pane", lambda _: target)
+    assert a._effective_status(meta, codex_rollout_probes=probes) == "busy"
+    assert a._effective_status(meta, codex_rollout_probes=probes) == "busy"
+    assert captures == ["%42"]
+
+    target = None
+    frame.insert(3, "Would you like to run the following command?")
+    assert a._effective_status(meta, codex_rollout_probes=probes) == "blocked"
+    assert captures == ["%42", "cx-x"]
+
+
 def test_effective_status_codex_background_rollout_keeps_parent_busy(
     app, monkeypatch,
 ):

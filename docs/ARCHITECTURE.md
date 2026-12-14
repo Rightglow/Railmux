@@ -466,6 +466,11 @@ wheel, Page, cache, or viewport rules. This boundary is intentionally reusable
 by a future semantic POSIX client, but POSIX/WSL direct Railmux continues to
 use tmux/provider-native scrolling in this release.
 
+The SSH client hides the hardware cursor while the local width differs from
+the painted remote frame. Height-only keyboard projections retain the visible
+cursor at its translated row. A local message masks the cursor across the
+entire cleared status-right region until the live row is restored.
+
 Managed history is an overlay, not a pause in the live screen model. Each
 visible agent pane may own one immutable snapshot and offset; incoming live
 rows are consumed and painted first and every intersecting frozen rectangle
@@ -2167,6 +2172,11 @@ confirmed running by a matching tool response stays busy for its requested
 wait, up to five minutes. A finished or unconfirmed terminal, a write that
 sends input, or a concurrent unclassified tool uses the ordinary threshold.
 The index remembers the wait in its cache so age changes need no rollout read.
+For a locally running Codex session whose own pending tool has aged to blocked,
+the UI also checks the live pane for a timed, interruptible background-terminal
+wait above the composer. This covers code-mode calls that wrap terminal polls.
+The result follows display swaps and expires after two seconds. Missing or
+ambiguous frames preserve the rollout status.
 
 On procfs systems, a live Codex process may keep working in background threads
 after its parent rollout emits `task_complete`. Exact rollout-file descriptors
