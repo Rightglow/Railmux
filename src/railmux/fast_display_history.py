@@ -238,11 +238,54 @@ class PeriodicPrefetchGate:
 
 
 _CODEX_PROMPT_MARKER = "›".encode()
+_CODEX_SIDE_CONTROLS = re.compile(r" × +\+ +›")
 
 
 def _history_text(row: bytes) -> str:
     text = _HISTORY_ROW_CONTROL_RE.sub(b"", row).decode("utf-8", errors="replace")
     return "".join(char for char in text if char.isprintable())
+
+
+def codex_side_chat_visible(rows: Sequence[bytes], width: int) -> bool:
+    """Recognize Codex's side-chat tab controls, independent of tab titles."""
+    if not rows:
+        return False
+    # Closing a chat with a draft replaces the strip with a confirmation.
+    # Its first row is empty on the side containing the dialog.
+    if b"+" not in rows[0] or "×".encode() not in rows[0]:
+        return (
+            len(rows) >= 6
+            and any(b"Cancel" in row and b"Close" in row for row in rows[2:-2])
+            and not _history_text(rows[0]).rpartition("│")[2].strip()
+            and any(
+                b"confirm" in row and "←/→ choose" in _history_text(row)
+                for row in rows[4:]
+            )
+        )
+    header = _history_text(rows[0]).rstrip()
+    if not any(match.end() == len(header) for match in _CODEX_SIDE_CONTROLS.finditer(header)):
+        return False
+    # Codex leaves two cells after the collapse button. Reject quoted examples
+    # in the transcript that do not reach the right edge.
+    if not width - 3 <= sum(map(_display_width, header)) <= width:
+        return False
+    if len(rows) > 1 and "│" in header:
+        def dividers(text: str) -> set[int]:
+            columns = set()
+            column = 0
+            for char in text:
+                if char == "│":
+                    columns.add(column)
+                column += _display_width(char)
+            return columns
+
+        if dividers(header) & dividers(_history_text(rows[1])):
+            return True
+    # Narrow and expanded side chats have a full-width tab strip, optionally
+    # prefixed with the previous-tabs arrow, above a full-width composer.
+    return header.startswith((" ", "‹")) and any(
+        _history_text(row).rstrip() == "─" * width for row in rows[1:]
+    )
 
 
 def _codex_prompt(rows: Sequence[bytes], index: int) -> tuple[int, str] | None:
@@ -369,6 +412,7 @@ class LocalHistoryView:
         self.prefetch_pending_epoch: int | None = None
         self.prefetch_started = 0.0
         self.visible_routes: tuple[HistorySnapshot, ...] = ()
+        self._side_chat_headers: tuple[int, ...] = ()
         self._routes_ready = False
         self.switch_deadline: float | None = None
         self._switch_origin: frozenset[tuple[str, int]] = frozenset()
@@ -408,6 +452,23 @@ class LocalHistoryView:
         if self._next_request_id == 0:
             self._next_request_id = 1
         return request_id
+
+    def side_chat_layout_changed(self, rows: Sequence[bytes]) -> bool:
+        """Expedite capture on tab-strip transitions, never on streamed text.
+
+        Display rows can span several panes. This hint only schedules work.
+        The helper validates the actual layout against an isolated pane.
+        """
+        if not self.visible_routes:
+            return False
+        headers = tuple(
+            y for y in sorted({route.y for route in self.visible_routes})
+            if 0 <= y < len(rows) and b"+" in rows[y] and "×".encode() in rows[y]
+            for _ in _CODEX_SIDE_CONTROLS.finditer(_history_text(rows[y]))
+        )
+        changed = headers != self._side_chat_headers
+        self._side_chat_headers = headers
+        return changed
 
     def begin_prefetch(self, now: float, *, force: bool = False) -> bytes:
         if self.switch_deadline is not None and not self._switch_screen_updated:
@@ -1246,6 +1307,11 @@ class LocalHistoryView:
         direction = page_key_direction(data)
         route = self._route_at_position(x, y)
         if direction == 0 or route is None:
+            return HistoryAction(forwarded_input=data)
+        # A terminal can disable mouse reporting without disabling Page keys.
+        if (not route.mouse_forwardable and not route.transcript_backed
+                and len(route.lines) == route.height
+                and codex_side_chat_visible(route.lines, route.width)):
             return HistoryAction(forwarded_input=data)
         event = SgrMouseEvent(
             data,

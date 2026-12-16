@@ -80,7 +80,7 @@ product capability.
 
 | ID | Capability | Direct `railmux` | `railmux ssh` | Important boundary |
 |---|---|---|---|---|
-| P01 | Detect installed Claude Code and Codex CLIs independently | Supported | Supported remotely | Selecting a missing provider warns without stopping the workspace. |
+| P01 | Detect configured agent CLIs independently | Supported | Supported remotely | Missing executables disable Mode entries unless a live session remains accessible. New launches warn without stopping the workspace. Platform limits in P13 and P15 still apply. |
 | P02 | Discover resumable sessions created outside Railmux | Supported | Supported | One-shot `codex exec` and private Help sessions are filtered. |
 | P03 | Project list, selection, favorites, absolute-path copy, Info, Term, and new project/directory creation | Supported | Supported | Project favorites are Railmux path metadata, separate from session favorites; creation is explicit and never inferred from an arbitrary failed match. |
 | P04 | Read-only history preview with provider-aware formatting | Supported | Supported | Latest 2,000 saved records are projected onto the provider's current branch; rewound suffixes and internal/encrypted reasoning are hidden. |
@@ -128,7 +128,7 @@ product capability.
 | S06 | Default-on bounded automatic reconnect | Supported | Only after a first frame; bottom-right retry status and display-only SSH keepalives bound silent outages; no install, takeover, session creation, detach, or provider mutation. |
 | S07 | Heartbeat lease and stale-helper cleanup | Supported | Stops only the helper's exact private tmux client, never the workspace or agents. |
 | S08 | Independent cached local history per agent pane | Supported | Uses the shared managed-history controller with a 300-line coherent routing/history cache for immediate first scroll, asynchronous 2,000-line cumulative pages near its top, and configurable 2,000–20,000 cap; one coherent tmux result validates controller identity with pane geometry, short/incomplete caches still enter atomically, unaligned captures are never spliced, and ordinary Codex history preserves cross-row SGR state from styled raw pane capture without switching format merely because a Preview locator exists. |
-| S09 | Page Up/Down through verified agent history | Supported | Sidebar and dialogs retain their ordinary keys. On SSH, check that returning to live output preserves the sidebar and any other frozen pane. |
+| S09 | Page Up/Down through verified agent history | Supported | Sidebar and dialogs retain their ordinary keys. Visible Codex `/btw` chats use native scrolling, including in Local mode. On SSH, check that returning to live output preserves the sidebar and any other frozen pane. |
 | S10 | Claude native history or styled local transcript policy | Supported | Choice can be persistent or current invocation; Codex normally uses tmux/history capture, with canonical transcript fallback gated by exact provider rollback evidence plus a matching branch marker. |
 | S11 | Pane-bounded local drag selection and automatic copy | Supported in `railmux ssh` and native Windows | Visible physical rows only; no autoscroll, soft-wrap join, or cross-pane selection. |
 | S12 | URL/path hover and clean-click recognition | Conditional | Native Windows and `railmux ssh`; hover needs mouse-motion reporting and recognition fails closed outside an exact agent route. |

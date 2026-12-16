@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 
+import TerminalGuide from "./components/TerminalGuide";
 import CopyCommand from "./components/CopyCommand";
 import TerminalRecording from "./components/TerminalRecording";
 
@@ -261,8 +262,8 @@ export default function Home() {
               <aside className="workflow-pointer-note">
                 <p>
                   <strong>MOUSE INPUT</strong>
-                  Your terminal must report mouse events to Railmux.{" "}
-                  <a href="https://github.com/Rightglow/Railmux#2-mouse-buttons-or-f8f9-dont-work--whats-wrong">
+                  To try these clicks, enable mouse reporting. Press <code>?</code> in the sidebar for keyboard controls.{" "}
+                  <a href="#terminal-setup">
                     Check terminal setup
                   </a>
                   .
@@ -651,8 +652,8 @@ export default function Home() {
               <div>
                 <h2>Install Railmux.</h2>
                 <p>
-                  On macOS, Linux, and WSL, Railmux requires Python 3.9+, tmux,
-                  and at least one supported agent CLI. Native Windows uses
+                  On macOS, Linux, and WSL, Railmux requires Python 3.9+, tmux 2.7+,
+                  and at least one supported agent CLI. <a className="guide-link" href="#terminal-setup">Check clicks and copying</a> after launch. Native Windows uses
                   Python 3.10+ and provisions its own private managed
                   MSYS2/tmux runtime on first launch.
                 </p>
@@ -714,6 +715,7 @@ export default function Home() {
                 </div>
               </div>
             </div>
+            <TerminalGuide />
           </div>
         </section>
       </main>

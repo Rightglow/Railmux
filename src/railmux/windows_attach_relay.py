@@ -2201,11 +2201,15 @@ class LocalPtyClient:
         if (
             self._history_worker is not None
             and self._history.switch_deadline is None
-            and now >= self._next_history_prefetch
             and self._renderer.presentation_stable
-            and (self._routes_force_refresh or self._history_prefetch.should_request())
         ):
-            self._request_history_prefetch(now)
+            screen = self._renderer.screen
+            if screen is not None and self._history.side_chat_layout_changed(screen.rows):
+                self._request_history_prefetch(now, force=True)
+            elif now >= self._next_history_prefetch and (
+                self._routes_force_refresh or self._history_prefetch.should_request()
+            ):
+                self._request_history_prefetch(now)
         self._forward_pending_interrupts()
         switch_deadline = self._history.switch_deadline
         if switch_deadline is not None:

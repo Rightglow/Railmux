@@ -582,7 +582,7 @@ test("play the guided recording with durable mouse and key cues", async ({ page 
     pointerNote.getByRole("link", { name: "Check terminal setup" }),
   ).toHaveAttribute(
     "href",
-    "https://github.com/Rightglow/Railmux#2-mouse-buttons-or-f8f9-dont-work--whats-wrong",
+    "#terminal-setup",
   );
   await expect(
     pointerNote.getByRole("link", { name: "See every copy path" }),
@@ -672,4 +672,29 @@ test("play the guided recording with durable mouse and key cues", async ({ page 
   });
   await expect(page.locator(".mobile-capture-label")).toHaveCount(1);
   expect(pageErrors).toEqual([]);
+});
+
+test("terminal guide distinguishes the local terminal from the connection", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 360, height: 780 });
+  await page.goto("./#terminal-setup");
+  const guide = page.locator("#terminal-setup");
+  await expect(guide.getByRole("heading")).toBeInViewport();
+  const terminal = guide.getByLabel("Local terminal");
+  const mode = guide.getByLabel("How you start Railmux");
+  await expect(guide).toContainText("Allow Mouse Reporting");
+  await expect(guide).toContainText("--no-mouse");
+  await mode.selectOption("plain");
+  await expect(guide).toContainText("OSC 52");
+  await expect(guide).not.toContainText("--no-mouse");
+  await terminal.selectOption({ label: "Windows Terminal · Native or WSL" });
+  await mode.selectOption("windows");
+  await expect(guide).toContainText("copies locally on release");
+  await mode.selectOption("direct");
+  await expect(guide).not.toContainText("copies locally on release");
+  await terminal.selectOption({ label: "macOS · iTerm2" });
+  await expect(guide).toContainText("Hold Option");
+  await terminal.selectOption({ label: "VS Code / Cursor · Integrated terminal" });
+  await expect(guide).toContainText("macOptionClickForcesSelection");
+  expect(await guide.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
 });

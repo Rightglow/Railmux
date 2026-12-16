@@ -682,7 +682,13 @@ pane capture, which for Codex's alternate screen means forwarding the wheel to
 Codex. `local` is the explicit user authority to replace only that
 alternate-screen, zero-scrollback view with a transcript projection; a pane
 with real tmux scrollback (for example `--no-alt-screen`) still uses raw
-capture, and the confirmed `canonical-v3:` rewind path is unchanged.
+capture. A visible Codex `/btw` tab strip in the alternate screen with zero
+scrollback suspends both local and canonical transcript projection. The two
+chats share one tmux pane but have independent scroll positions. The helper
+recognizes the tab controls and divider or full-width composer in the live
+capture. Omitting transcript and pinned prompt metadata invalidates that
+pane's frozen viewport and rejects late transcript pages. The next capture
+without the strip reapplies the configured policy and normal rewind checks.
 
 The capture obtains the history depth and alternate-screen flag in the
 same tmux command queue as the styled rows, from the exact inner pane for
@@ -952,9 +958,11 @@ live history.
 The Linux Cursor adapter inventories CLI stores at
 `~/.cursor/chats/<workspace key>/<chat UUID>/store.db` on a bounded background
 worker. It accepts a workspace only when the provider's workspace metadata
-matches the directory key. It associates top-level JSONL transcripts by a
-unique CLI chat UUID. Editor-only and subagent transcripts confer no resume
-authority. Discovery and Preview are read-only.
+matches the directory key. Reuse that match only while the main database and
+write-ahead log signatures remain unchanged. Standalone timestamp and system
+notifications do not count as prompts or restart activity. The adapter matches
+top-level JSONL transcripts by a unique CLI chat UUID. Editor-only and
+subagent transcripts confer no resume authority. Discovery and Preview are read-only.
 
 A new pane requests an ID with Cursor's `create-chat` command and launches
 with that ID. The placeholder key persists the allocation in its exact tmux
@@ -1376,6 +1384,13 @@ non-sidechain UUID is the active tip, and only its `parentUuid` ancestry is
 rendered. Missing parents at a tail boundary stop traversal safely. Neither
 projection rewrites provider data, and abandoned suffixes are not part of the
 default history view.
+
+Claude's hidden prompts, compaction summaries and transcript-only records
+retain branch links but do not supply user text to Preview, search or the
+session index. A rename reminder cannot start a turn. Tool results still
+resume processing. An explicit Railmux rename takes precedence over Claude's
+latest nonempty `custom-title`, then `ai-title`, then the first prompt.
+An empty custom title clears Claude's override.
 
 A live Codex rewind or running-turn steering also advances the canonical
 rollout while retaining the same provider pane. Railmux baselines the first

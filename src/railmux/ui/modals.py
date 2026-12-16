@@ -432,6 +432,15 @@ class HelpModal(urwid.WidgetWrap):
     """Read-only help plus an explicit entry into a separate support agent."""
 
     SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
+        ("Mouse and copy", [
+            ("Click Help", "If clicks fail, enable mouse reporting. Use ? in the sidebar for Help."),
+            ("Right-click", "The terminal may keep this click. Use i for info or s to star."),
+            ("railmux ssh", "Drag inside one agent pane and release to copy locally."),
+            ("Native Windows", "Same drag gesture in Windows Terminal."),
+            ("Direct / WSL", "Drag-to-copy depends on terminal clipboard support (OSC 52)."),
+            ("Plain ssh", "Running railmux after ssh follows the remote host's direct mode."),
+            ("Fallback", "Use terminal selection and Copy. Ctrl-C may interrupt an agent."),
+        ]),
         ("Navigation", [
             ("↑↓", "Move within the focused pane"),
             ("Tab / Shift-Tab", "Switch between expanded Projects, Sessions, Running panes"),
@@ -474,12 +483,6 @@ class HelpModal(urwid.WidgetWrap):
             ("Double-click", "Open session and move focus to it"),
             ("Right-click", "Context menu for the session"),
         ]),
-        ("Copy text from the agent", [
-            ("Drag-select",
-             "OSC 52 terminals copy to local clipboard automatically"),
-            ("F9",
-             "Hide sidebar → Shift-drag select → Cmd/Ctrl+C → F9"),
-        ]),
         ("tmux", [
             ("Ctrl-B Tab", "Toggle between sidebar and the Target pane"),
             ("Ctrl-B arrows", "Move spatially between sidebar / agent panes"),
@@ -521,8 +524,8 @@ class HelpModal(urwid.WidgetWrap):
         self._on_close = on_close
         self._on_ask = on_ask
         rows: list = [
-            urwid.Text(("title", "Guide and demos")),
-            urwid.Text("https://rightglow.github.io/Railmux/", wrap="any"),
+            urwid.Text(("title", "Terminal setup and demos")),
+            urwid.Text("https://rightglow.github.io/Railmux/#terminal-setup", wrap="any"),
             urwid.Divider(),
         ]
         for section_title, bindings in self.SECTIONS:

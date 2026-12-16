@@ -665,6 +665,11 @@ def test_fullscreen_uses_actual_focused_secondary(monkeypatch):
     workspace.secondary.pane_id = "%3"
     workspace.layout = WorkspaceLayout.SIDE_BY_SIDE
     app._window_is_zoomed = MagicMock(return_value=False)
+    # Exercise the zoom fallback without detaching a real tmux pane.
+    monkeypatch.setattr("railmux.ui.app.tmux_ctl.pane_identity", lambda _: None)
+    monkeypatch.setattr("railmux.ui.app.tmux_ctl.pane_size", lambda _: None)
+    monkeypatch.setattr("railmux.ui.app.tmux_ctl.select_pane", lambda _: False)
+    monkeypatch.setattr("railmux.ui.app.tmux_ctl.break_pane_detached", lambda _: None)
     toggled = []
     monkeypatch.setattr(
         "railmux.ui.app.tmux_ctl.active_pane_id", lambda _target: "%3")

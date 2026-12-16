@@ -133,7 +133,7 @@ class ProjectsPane(ScrollableSidebarPane, urwid.WidgetWrap):
                 if self._filter
                 else (
                     f"No {self._provider_label} projects yet\n"
-                    "Choose + New project above to start"
+                    "↑ to + New project, Enter\n? Mouse and copy help"
                 )
             )
             rows = [urwid.Text(text, align="center")]

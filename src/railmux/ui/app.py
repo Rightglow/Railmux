@@ -5924,9 +5924,9 @@ class App:
         mode = self._modes().resolve(session_meta.session_type)
         binary = self._configured_mode_binary(mode)
         env: dict[str, str] | None = None
+        if self._warn_missing_mode_binary(mode):
+            return False
         if mode == DEVIN_MODE:
-            if self._warn_missing_mode_binary(mode):
-                return False
             record = self._devin_index.get(session_meta.session_id)
             if record is not None and record.locked:
                 self._devin_index.refresh(force=True)
@@ -5939,8 +5939,6 @@ class App:
                 return False
             self._set_status(f"Resuming {mode.label} session…")
         elif mode == CURSOR_MODE:
-            if self._warn_missing_mode_binary(mode):
-                return False
             try:
                 cmd, env = provider_adapter.adapter_for(mode.key).build_resume(
                     self, binary, session_meta, cwd)
@@ -6015,7 +6013,7 @@ class App:
             return
         proj = self._selected_project
         mode = self._active_mode()
-        if mode in (DEVIN_MODE, CURSOR_MODE) and self._warn_missing_mode_binary(mode):
+        if self._warn_missing_mode_binary(mode):
             return
         launch = self._prepare_new_session(mode, proj.real_path)
         if launch is None:
@@ -6053,7 +6051,7 @@ class App:
     def _on_new_project_submit(self, path: Path) -> None:
         self._close_modal()
         mode = self._active_mode()
-        if mode in (DEVIN_MODE, CURSOR_MODE) and self._warn_missing_mode_binary(mode):
+        if self._warn_missing_mode_binary(mode):
             return
         path = path.expanduser()
         try:

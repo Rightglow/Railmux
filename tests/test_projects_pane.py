@@ -70,6 +70,7 @@ def test_empty_state_updates_on_empty_to_empty_provider_switch():
 
     assert "No Codex projects yet" in pane._walker[0].text
     assert "+ New project" in pane._walker[0].text
+    assert "? Mouse and copy help" in pane._walker[0].text
 
 
 def test_cold_index_is_not_rendered_as_empty_or_no_matches():

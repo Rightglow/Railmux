@@ -423,6 +423,16 @@ def test_help_explains_bottom_left_workspace_target_indicator():
     assert "The filled half shows where sidebar actions open." in normalized
 
 
+def test_help_shows_terminal_guide_and_separates_copy_paths():
+    modal = HelpModal(on_close=lambda: None, provider_label="Codex", on_ask=None)
+    first = _rendered_text(modal, size=(60, 18))
+    assert "#terminal-setup" in first and "Mouse and copy" in first
+    text = _rendered_text(modal, size=(72, 120))
+    for label in ("railmux ssh", "Native Windows", "Direct / WSL", "Plain ssh", "OSC 52"):
+        assert label in text
+    assert "Cmd/Ctrl+C" not in text
+
+
 def test_help_long_form_content_has_horizontal_breathing_room():
     modal = HelpModal(
         on_close=lambda: None,

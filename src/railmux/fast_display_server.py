@@ -96,6 +96,7 @@ from railmux.fast_display_history import (
     HistoryCaptureWorker,
     _codex_prompt,
     codex_prompt_before,
+    codex_side_chat_visible,
     render_codex_prompt,
 )
 from railmux.fast_display_input import _display_width
@@ -2626,6 +2627,14 @@ def _capture_pane_history(
     # ``None`` is retained only for old/test geometry that predates the
     # provider field; every validated live marker carries an explicit value.
     transcript_provider = pane.transcript_provider or "claude"
+    # A single transcript cannot represent two independently scrollable
+    # chats. Keep the raw live route until Codex closes its side-chat UI.
+    side_chat = (
+        (pane.codex_pane or transcript_provider == "codex")
+        and alternate_on
+        and captured_history_size == 0
+        and codex_side_chat_visible(current_raw, pane.width)
+    )
     cursor_transcript = False
     if (pane.cursor_pane and transcript_provider == "cursor"
             and pane.transcript_source and alternate_on and captured_history_size == 0):
@@ -2638,6 +2647,7 @@ def _capture_pane_history(
                 cursor_transcript = source is not None and writer_ids == {source.session_id}
     if (
         pane.transcript_backed
+        and not side_chat
         and pane.transcript_source
         and (
             (
@@ -2750,7 +2760,7 @@ def _capture_pane_history(
         timeline_end = max(timeline_end, len(lines))
         timeline_start = timeline_end - len(lines)
     prompt_context = None
-    if pane.codex_history_policy == "local" and (
+    if not side_chat and pane.codex_history_policy == "local" and (
         pane.codex_pane or transcript_provider == "codex"
     ):
         history = transcript_lines if transcript_used else rendered_raw[:-pane.height]

@@ -207,11 +207,11 @@ def _inputs(source: PromptSource, path: Path) -> Iterator[str]:
         for row in _jsonl(path):
             if row.get("role") == "user":
                 turn = cursor_index.message_text(row)
-                if turn and not turn[1].startswith(("<timestamp>", "<system_notification>")):
+                if turn:
                     yield turn[1]
     elif source.provider == "claude":
         for row in _claude_current_branch(list(_jsonl(path, branch_links=True))):
-            if not _is_real_user(row) or row.get("isMeta") or row.get("isCompactSummary") or row.get("isSidechain"):
+            if not _is_real_user(row) or row.get("isSidechain"):
                 continue
             text = _text(row["message"]["content"]).strip()
             if not text.startswith(("<system-reminder", "<command-", "<local-command")):

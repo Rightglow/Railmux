@@ -16,7 +16,8 @@ from railmux.config import default_config_path
 _HIGHLIGHTS = {
     "0.5.4": (
         "Try Cursor Agent on Linux. Press m and select Cursor to start or resume a chat.",
-        "Press Space to preview Cursor chats, k to stop, or d to delete a local chat. Click the input line over SSH to move the caret.",
+        "Press g to search your past prompts across agents, then F3 to peek at matches.",
+        "Press ? in the sidebar for mouse and clipboard tips.",
         "Run railmux ssh to pick a recent host. Compare client and remote versions in Options.",
     ),
     "0.5.3": (

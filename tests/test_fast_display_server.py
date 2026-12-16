@@ -2564,6 +2564,67 @@ def test_server_live_codex_history_follows_codex_history_policy(
     assert transcript_rows.called is managed
 
 
+@pytest.mark.parametrize("layout", ["split", "full", "keyboard"])
+def test_codex_btw_temporarily_delegates_local_history(monkeypatch, layout):
+    from railmux.fast_display_history import LocalHistoryView
+    from railmux.fast_display_input import SgrMouseEvent
+    from railmux.fast_display_protocol import HistoryBatch, decode_history_prefetch, encode_history_batch
+
+    server = fast_display_server
+    terminal = server._extended_pyte(__import__("pyte"))
+    view = LocalHistoryView()
+    pane = server._PaneGeometry(
+        "%8", 0, 0, 100, 4, mouse_forwardable=layout != "keyboard",
+        transcript_source="codex-marker", transcript_backed=True,
+        transcript_provider="codex", codex_history_policy="local",
+    )
+    transcript = MagicMock(return_value=server._TranscriptCacheEntry(
+        (1, 2, 3, 4), (b"old",) * 10, False,
+    ))
+    monkeypatch.setattr(server, "_transcript_rows", transcript)
+
+    def prefetch(header, body):
+        rows = [header, body, "─" * 100, "› "]
+        monkeypatch.setattr(
+            subprocess, "check_output",
+            lambda argv, **kw: ("\n".join(rows) + f"\n{argv[-1].split()[0]} 0 4 1\n").encode(),
+        )
+        frame = InputFrameDecoder().feed(view.begin_prefetch(time.monotonic(), force=True))[0]
+        request_id, depth = decode_history_prefetch(frame.data)
+        snap = server._capture_pane_history(terminal, pane, request_id, depth)
+        sibling = HistorySnapshot(request_id, "%9", 100, 0, 20, 4, (b"line",) * 10)
+        batch = HistoryBatch(request_id, (snap, sibling))
+        decoded, = ServerMessageDecoder().feed(encode_history_batch(batch))
+        return view.accept_prefetch(decoded)
+
+    # Quoted controls at the right edge without a continuing divider.
+    ordinary = ("› /btw example".ljust(63) + "│" + " title ×".ljust(30) + "+  ›", "answer")
+    prefetch(*ordinary)
+    left = SgrMouseEvent(b"left", 64, 12, 2, True)
+    assert view.wheel(left).render_history
+    assert view.wheel(SgrMouseEvent(b"other", 64, 110, 2, True)).render_history
+    if layout == "full":
+        header, body = "‹  First ×  Second ×".ljust(94) + "+  ›", "› question"
+    else:
+        header = "› 中文".ljust(61) + "│\x1b[1;7m side ×\x1b[0m" + " " * 23 + "+  ›"
+        body = " " * 63 + "│› question"
+    assert view.side_chat_layout_changed((header.encode(), body.encode()))
+    assert not view.side_chat_layout_changed((header.encode(), b"streaming"))
+    assert prefetch(header, body).restore_live
+    transcript.assert_called_once()
+    assert set(view.viewports) == {"%9"}
+    for event in (left, SgrMouseEvent(b"right", 65, 90, 2, True)):
+        action = view.wheel(event)
+        assert action.forwarded_input == (b"" if layout == "keyboard" else event.raw)
+        assert not action.render_history
+    for key in (b"\x1b[5~", b"\x1b[6~"):
+        assert view.page(key, 90, 2).forwarded_input == key
+    assert view.side_chat_layout_changed((b"ordinary",))
+    prefetch(*ordinary)
+    assert view.wheel(left).render_history
+    assert view.viewports["%9"].offset == 1
+
+
 def test_terminal_history_policies_reread_changed_settings(monkeypatch, tmp_path):
     from railmux import settings
 

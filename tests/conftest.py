@@ -5,6 +5,14 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
+def isolate_tmux(tmp_path, monkeypatch):
+    """Bare tmux commands in unit tests must never target the user's server."""
+    monkeypatch.delenv("TMUX", raising=False)
+    monkeypatch.delenv("TMUX_PANE", raising=False)
+    monkeypatch.setenv("TMUX_TMPDIR", str(tmp_path))
+
+
+@pytest.fixture(autouse=True)
 def isolate_path_cache(tmp_path, monkeypatch):
     """Redirect discovery's persistent path cache into the test's tmp dir so
     tests never read or write the real ~/.config/railmux/path-cache.json."""

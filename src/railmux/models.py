@@ -42,7 +42,7 @@ class SessionMeta:
     project: Project
     session_id: str  # UUID from filename
     jsonl_path: Path
-    title: str | None  # from ai-title; None if no title record yet
+    title: str | None  # provider title or prompt fallback, before Railmux renames
     message_count: int
     token_total: int
     last_mtime: float

@@ -34,6 +34,7 @@ class _SessionScanState:
     offset: int = 0
     checkpoint: bytes = b""
     title: str | None = None
+    custom_title: str | None = None
     user_count: int = 0
     assistant_token_totals: dict[str, int] = field(default_factory=dict)
     anonymous_assistant_seq: int = 0
@@ -54,6 +55,7 @@ class _SessionScanState:
             offset=self.offset,
             checkpoint=self.checkpoint,
             title=self.title,
+            custom_title=self.custom_title,
             user_count=self.user_count,
             assistant_token_totals=self.assistant_token_totals.copy(),
             anonymous_assistant_seq=self.anonymous_assistant_seq,
@@ -170,6 +172,13 @@ def _can_resume(fd: int, st: os.stat_result, state: _SessionScanState) -> bool:
     )
 
 
+def claude_hidden_prompt(record: dict) -> bool:
+    """Claude writes reminders and summaries as user records without a new turn."""
+    return (record.get("isMeta") is True
+            or record.get("isCompactSummary") is True
+            or record.get("isVisibleInTranscriptOnly") is True)
+
+
 def _consume_record(state: _SessionScanState, rec: object) -> None:
     if not isinstance(rec, dict):
         return
@@ -191,14 +200,27 @@ def _consume_record(state: _SessionScanState, rec: object) -> None:
         else None
     )
     if rtype == "ai-title":
-        state.title = rec.get("aiTitle") or state.title
+        title = rec.get("aiTitle")
+        if isinstance(title, str) and title.strip():
+            state.title = title.strip()
+    elif rtype == "custom-title":
+        title = rec.get("customTitle")
+        if isinstance(title, str):
+            state.custom_title = title.strip() or None
     # NOTE: "last-prompt" is deliberately NOT treated as a turn. Claude Code
     # writes it after an assistant turn completes.
     elif rtype == "user":
-        state.last_rtype = "user"
-        state.last_stop_reason = ""
-        msg = rec.get("message", {}) or {}
-        text = _extract_text(msg.get("content", "")) if isinstance(msg, dict) else None
+        msg = rec.get("message")
+        content = msg.get("content") if isinstance(msg, dict) else None
+        hidden = claude_hidden_prompt(rec)
+        text = None if hidden else _extract_text(content)
+        # A tool result resumes processing even though it isn't a human prompt.
+        if not hidden or (isinstance(content, list) and any(
+            isinstance(block, dict) and block.get("type") == "tool_result"
+            for block in content
+        )):
+            state.last_rtype = "user"
+            state.last_stop_reason = ""
         if text is not None:
             state.user_count += 1
             state.last_user_message = text
@@ -264,7 +286,7 @@ def _meta_from_state(
     else:
         status = "idle"
 
-    title = state.title
+    title = state.custom_title or state.title
     if title is None and state.first_user_message:
         first_line = state.first_user_message.split("\n")[0]
         title = first_line[:60] + ("..." if len(first_line) > 60 else "")

@@ -1421,6 +1421,7 @@ def test_resume_status_omits_running_count(monkeypatch):
     gone."""
     app = App.__new__(App)
     app._config = MagicMock()
+    app._warn_missing_mode_binary = MagicMock(return_value=False)
     app._launch = MagicMock(return_value=True)
     app._set_status = MagicMock()
     monkeypatch.setattr(

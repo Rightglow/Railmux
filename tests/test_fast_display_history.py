@@ -398,6 +398,16 @@ def test_local_history_prompts_before_first_available_claude_scroll():
     assert action.forwarded_input == b""
 
 
+@pytest.mark.parametrize("prefix", ["", " " * 63 + "│"])
+def test_codex_btw_draft_confirmation_replaces_tab_strip(prefix):
+    rows = tuple((prefix + line).encode() for line in (
+        "", " This will discard unsent input. Close “draft”?", "",
+        "  Cancel    Close", "", " ←/→ choose · Enter confirm · Esc cancel",
+    ))
+    assert fast_display_history.codex_side_chat_visible(rows, 100)
+    assert not fast_display_history.codex_side_chat_visible((*rows[:-1], b""), 100)
+
+
 def test_forced_policy_prefetch_preserves_other_pane_history_position():
     view = LocalHistoryView()
     first = InputFrameDecoder().feed(view.begin_prefetch(1.0))[0]

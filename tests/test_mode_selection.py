@@ -24,7 +24,7 @@ def _project(name: str, *, codex_only: bool = False) -> Project:
 
 
 def _mode_app(monkeypatch, claude_projects: list[Project],
-              codex_projects: list[Project]) -> App:
+              codex_projects: list[Project], *, mock_path: bool = True) -> App:
     """Bare App with real toggle/refresh selection logic and mocked I/O."""
     app = App.__new__(App)
     app._codex_mode = False
@@ -65,7 +65,8 @@ def _mode_app(monkeypatch, claude_projects: list[Project],
     app._schedule_mode_data_refresh = MagicMock()
     app._mode_refresh_pending = MagicMock(return_value=False)
     app._consume_mode_refresh = MagicMock(return_value=False)
-    monkeypatch.setattr("railmux.ui.app.shutil.which", lambda _binary: "/bin/agent")
+    if mock_path:
+        monkeypatch.setattr("railmux.ui.app.shutil.which", lambda _binary: "/bin/agent")
 
     monkeypatch.setattr(
         app,
@@ -225,6 +226,44 @@ def test_foreign_pane_focus_only_selects_a_visible_project(monkeypatch):
     running.project = _project("shared", codex_only=True)
     app._sync_sidebar_to_agent_project(running.tmux_name)
     assert app._selected_project is shared
+
+
+def test_menu_rechecks_real_path_and_disables_missing_agents(monkeypatch, tmp_path):
+    app = _mode_app(monkeypatch, [], [], mock_path=False)
+    monkeypatch.setattr(app, "_provider_platform_supported", lambda mode: True)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    for name in ("codex", "agent"):  # An unrelated agent executable isn't Cursor.
+        (tmp_path / name).touch(mode=0o700)
+    app._active_mode_key = "codex"
+    app._show_overlay = MagicMock()
+    app._close_modal = MagicMock()
+    app._open_mode_menu()
+    menu = app._show_overlay.call_args.args[0]
+    size = (39, app._show_overlay.call_args.kwargs["height"])
+    lines = menu.render(size).text
+    for name in (b"Claude", b"Cursor"):
+        y = next(i for i, line in enumerate(lines) if name in line)
+        assert b"Unavailable" in lines[y]
+        menu.mouse_event(size, "mouse press", 1, 4, y, True)
+        app._close_modal.assert_not_called()
+    assert app._launchable_mode_keys() == ("codex",)
+    assert app._mode_key_from_state({"mode": "cursor"}) == "codex"
+    for name in ("claude", "cursor-agent"):
+        (tmp_path / name).touch(mode=0o700)
+    app._open_mode_menu()
+    assert set(app._launchable_mode_keys()) == {"claude", "codex", "cursor"}
+
+
+@pytest.mark.parametrize("key", ["claude", "codex", "cursor", "devin"])
+def test_missing_binary_cannot_create_new_project_even_in_active_mode(monkeypatch, tmp_path, key):
+    app = _mode_app(monkeypatch, [], [])
+    app._active_mode_key = key
+    app._close_modal = MagicMock()
+    monkeypatch.setattr("railmux.ui.app.shutil.which", lambda binary: None)
+    path = tmp_path / "new"
+    app._on_new_project_submit(path)
+    assert not path.exists()
+    assert app._set_status.call_args.args[1] == "warn"
 
 
 def test_picker_and_restore_use_configured_cli_availability(monkeypatch):

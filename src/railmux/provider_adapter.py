@@ -1,4 +1,4 @@
-"""Provider-neutral adapter layer consolidating Claude, Codex, and Devin dispatch.
+"""Provider-neutral adapter layer for agent dispatch.
 
 Instead of scattering ``if session_type == ...`` branches across ``App``, each
 provider registers one immutable adapter describing its metadata, command

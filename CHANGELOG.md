@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.4.dev8] - 2026-12-16
+
+### Changed
+
+- Press `?` in the sidebar for mouse and copy tips. The installation guide
+  now lets you choose your local terminal and how you start Railmux.
+
+### Fixed
+
+- Let Codex scroll each conversation independently while its `/btw` side
+  chat is visible. Local history resumes when the side chat closes.
+- Show Claude Code session names from `--name` and `/rename`. Keep internal
+  reminders out of user prompts and avoid a false busy indicator after renaming.
+- Ignore Cursor notifications when showing the latest input and activity.
+  Recheck project ownership when a chat database changes.
+- Warn before creating a project or launching a session when its CLI is missing.
+
 ## [0.5.4.dev7] - 2026-12-14
 
 ### Fixed

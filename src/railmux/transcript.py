@@ -16,6 +16,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from railmux.cursor_index import message_text as cursor_message_text
+from railmux.session_index import claude_hidden_prompt
 
 # ── ANSI styles ──────────────────────────────────────────────────────────
 BOLD = "\033[1m"
@@ -122,7 +123,7 @@ def _is_codex_preview_noise(text: str) -> bool:
 
 def _is_real_user(record: dict) -> bool:
     """True when *record* is a genuine user message (not a synthetic tool-result)."""
-    if record.get("type") != "user":
+    if record.get("type") != "user" or claude_hidden_prompt(record):
         return False
     msg = record.get("message")
     if not isinstance(msg, dict) or msg.get("role") != "user":
@@ -970,14 +971,7 @@ def _render_claude_records(
                 f"{RESET}\n"
             )
             continue
-        # Claude hides meta prompts such as a loaded skill's instructions,
-        # and the compaction summary it only shows in the ctrl+o transcript.
-        if (
-            _is_real_user(record)
-            and record.get("isMeta") is not True
-            and record.get("isCompactSummary") is not True
-            and record.get("isVisibleInTranscriptOnly") is not True
-        ):
+        if _is_real_user(record):
             rendered = _render_claude_native_user(record, width)
             if rendered:
                 yield rendered

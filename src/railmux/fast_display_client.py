@@ -3861,6 +3861,11 @@ def run(
                             else:
                                 patches += 1
                             latest_screen = applied
+                            if not args.no_mouse and history.side_chat_layout_changed(applied.rows):
+                                prefetch = history.begin_prefetch(time.monotonic(), force=True)
+                                if prefetch:
+                                    send_protocol_frame(prefetch)
+                                    periodic_prefetch.sent(history.prefetch_pending_id)
                             focus_reporting_started = surface.paint(
                                 applied,
                                 history.overlays(),

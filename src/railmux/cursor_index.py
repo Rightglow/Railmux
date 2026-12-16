@@ -145,7 +145,8 @@ def message_text(row: object) -> tuple[str, str] | None:
         match = _USER_QUERY.search(body)
         if match is not None:
             body = match.group(1).strip()
-        elif body.startswith(("<user_info>", "<system_reminder>", "<user_query>")):
+        elif body.startswith(("<user_info>", "<system_reminder>", "<user_query>",
+                              "<timestamp>", "<system_notification>")):
             return None
     return (role, body) if body else None
 
@@ -316,7 +317,6 @@ class CursorIndex:
         self._requested = float("-inf")
         self._lock = Lock()
         self._generation = 0
-        self._workspace_cache: dict[Path, Path] = {}
         self._records: dict[Path, tuple[tuple, SessionMeta]] = {}
 
     @property
@@ -363,17 +363,10 @@ class CursorIndex:
         chat_ids = {path: chat_id_for_database(path, self.root) for path in databases}
         counts = Counter(chat_ids.values())
         rows = {}
-        workspaces = {}
         caches = {}
         for database, chat_id in chat_ids.items():
             if chat_id is None or counts[chat_id] != 1:
                 continue
-            # Cursor stores several conversations under one workspace key.
-            # The immutable path recovered from a prior read needs no rescan.
-            cwd = self._workspace_cache.get(database) or workspace_for_database(database)
-            if cwd is None:
-                continue
-            workspaces[database] = cwd
             metadata_path = database.with_name("meta.json")
             paths = transcripts.get(chat_id, [])
             transcript = paths[0] if len(paths) == 1 else None
@@ -388,6 +381,26 @@ class CursorIndex:
                 if row.status == "busy" and time.time() - row.last_mtime >= 120:
                     row = replace(row, status="idle")
             else:
+                # Trust the previous workspace only while the same SQLite
+                # database and WAL remain in place. A path can be reused.
+                prior = cached[1] if cached else None
+                if (isinstance(prior, CursorSession)
+                        and prior.store_signature[0] == store[0]
+                        and prior.store_signature[2] == store[2]):
+                    cwd = prior.project.real_path
+                else:
+                    cwd = workspace_for_database(database)
+                    # SQLite may create empty WAL and SHM sidecars even on
+                    # a read-only open. Capture those files for later deletion.
+                    after = tuple(file_signature(database.parent / name) for name in STORE_FILES)
+                    if cwd is None or after[0] != store[0]:
+                        continue
+                    if after[2] != store[2] and not (
+                        store[2] is None and after[2] is not None and after[2][2] == 0
+                    ):
+                        continue
+                    store = after
+                    signature = store, transcript, transcript_sig
                 metadata = _json_metadata(metadata_path)
                 count, first_user, last_user, role = (
                     _conversation(transcript) if transcript_sig is not None
@@ -409,7 +422,6 @@ class CursorIndex:
                 )
             rows[chat_id] = row
             caches[database] = signature, row
-        self._workspace_cache = workspaces
         self._records = caches
         return rows
 

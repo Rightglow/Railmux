@@ -52,6 +52,45 @@ def test_last_prompt_after_end_turn_is_idle(tmp_path):
     assert m.pending_tool is False
 
 
+def test_claude_named_session_and_rename_reminder(tmp_path):
+    from railmux.session_index import _scan_session_incremental
+    from railmux.transcript import format_transcript
+
+    path = tmp_path / f"{_UID}.jsonl"
+    project = _project(tmp_path)
+    state = None
+
+    def append(*records):
+        nonlocal state
+        with path.open("a") as stream:
+            for record in records:
+                stream.write(json.dumps(record) + "\n")
+        scan = _scan_session_incremental(project, path, state)
+        state = scan.state
+        return scan.meta
+
+    named = append({"type": "custom-title", "customTitle": "Original"}, U, A_END)
+    assert named.title == "Original"
+    reminder = {"type": "user", "message": {"role": "user", "content": "internal"}}
+    renamed = append({"type": "custom-title", "customTitle": "Manual"},
+                     dict(reminder, isMeta=True), dict(reminder, isCompactSummary=True),
+                     dict(reminder, isVisibleInTranscriptOnly=True))
+    assert (renamed.title, renamed.last_user_message, renamed.status) == ("Manual", "hi", "idle")
+    assert renamed.message_count == 2
+    assert "internal" not in "".join(format_transcript(path))
+    assert append({"type": "ai-title", "aiTitle": "Auto"}).title == "Manual"
+    assert append({"type": "custom-title", "customTitle": []}).title == "Manual"
+    assert append({"type": "custom-title", "customTitle": ""}).title == "Auto"
+
+
+def test_tool_result_after_tool_use_is_busy(tmp_path):
+    result = {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result"}]}}
+    for hidden in (False, True):
+        meta = _scan(tmp_path, [U, A_TOOL, dict(result, isMeta=hidden)], age=20)
+        assert meta.status == "busy" and not meta.pending_tool
+        assert meta.last_user_message == "hi"
+
+
 def test_last_user_message_is_busy(tmp_path):
     m = _scan(tmp_path, [A_END, LP, U])
     assert m.status == "busy"

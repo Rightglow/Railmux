@@ -971,6 +971,7 @@ def test_resume_releases_claim_when_launch_double_does_not_take_it(
     claim = MagicMock()
     monkeypatch.setattr(session_lease, "acquire", MagicMock(return_value=claim))
 
+    app._warn_missing_mode_binary = MagicMock(return_value=False)
     assert not app._launch_resume(session)
     claim.close.assert_called_once_with()
 
@@ -1088,6 +1089,7 @@ def test_resume_refuses_active_cross_host_lease(
                 provider, "session-a", "computelab-303", "remote"))),
     )
 
+    app._warn_missing_mode_binary = MagicMock(return_value=False)
     assert not app._launch_resume(session)
 
     app._launch.assert_not_called()

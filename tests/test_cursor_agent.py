@@ -76,6 +76,34 @@ def test_index_only_lists_verified_cli_chats_and_expires_cached_busy(tmp_path, m
     assert db.is_file()
 
 
+def test_workspace_revalidated_after_database_replacement(tmp_path):
+    root = tmp_path / "cursor"
+    db = make_chat(root, tmp_path, CHAT)
+    index = cursor_index.CursorIndex(root)
+    assert CHAT in index.scan()
+    other = make_chat(tmp_path / "replacement", tmp_path / "other", CHAT)
+    other.replace(db)
+    assert CHAT not in index.scan()
+    assert db.exists()
+
+
+def test_cursor_internal_notifications_do_not_restart_finished_turn(delete_app):
+    app, _ = delete_app
+    index = app._cursor_index
+    path = index.snapshot[CHAT].jsonl_path
+    with path.open("a") as stream:
+        for text in ("<timestamp>time</timestamp>", "<system_notification>updated"):
+            stream.write(json.dumps({
+                "role": "user", "message": {"content": [{"type": "text", "text": text}]},
+            }) + "\n")
+    row = index.scan()[CHAT]
+    assert (row.last_user_message, row.message_count, row.status) == ("Prompt", 2, "idle")
+    assert cursor_index.message_text({
+        "role": "user", "message": {"content": [{"type": "text", "text":
+            "<timestamp>time</timestamp><user_query>Actual query</user_query>"}]},
+    }) == ("user", "Actual query")
+
+
 @pytest.fixture
 def delete_app(tmp_path, monkeypatch):
     if not tmux_ctl.proc_fs_available():
@@ -220,20 +248,31 @@ def live_cursor(delete_app, monkeypatch):
     return app, db, pane
 
 
-@pytest.mark.parametrize("entry", ["sessions", "running", "menu"])
+@pytest.mark.parametrize("entry", ["sessions", "running", "menu", "mouse"])
 def test_cursor_delete_stops_exact_pane_and_keeps_transcript(live_cursor, entry):
     app, db, pane = live_cursor
     index = app._cursor_index
     row = index.snapshot[CHAT]
     index.snapshot[CHAT] = replace(row, status="busy")
     transcript = row.jsonl_path.read_bytes()
-    if entry == "menu":
-        app._on_running_context_menu(app._running_entry(app._running[CHAT], CURSOR_MODE))
+    if entry in ("menu", "mouse"):
+        if entry == "mouse":
+            pane_size = (48, 6)
+            running = app._running_pane
+            y = next(i for i, line in enumerate(running.render(pane_size).text) if b"Demo" in line)
+            running.mouse_event(pane_size, "mouse press", 3, 5, y, True)
+        else:
+            app._on_running_context_menu(app._running_entry(app._running[CHAT], CURSOR_MODE))
         menu = app._show_overlay.call_args.args[0]
-        labels = b"".join(menu.render((36, 16)).text)
-        assert b"Kill" in labels and b"Delete" in labels
-        menu.keypress((36, 16), "end")
-        menu.keypress((36, 16), "enter")
+        size = tuple(app._show_overlay.call_args.kwargs[k] for k in ("width", "height"))
+        labels = menu.render(size).text
+        assert any(b"Kill" in line for line in labels)
+        if entry == "mouse":
+            y = next(i for i, line in enumerate(labels) if b"Delete" in line)
+            menu.mouse_event(size, "mouse press", 1, 4, y, True)
+        else:
+            menu.keypress(size, "end")
+            menu.keypress(size, "enter")
     else:
         app._sidebar.focus_position = 1 if entry == "sessions" else 2
         app._on_delete_session()

@@ -42,7 +42,7 @@ responsive layout changes do not interrupt in-progress work.
 One-off non-resumable invocations such as `codex exec` are intentionally
 filtered from the sidebar.
 
-**Quick answers:** [use the mouse](#mouse) ·
+**Quick answers:** [check clicks and copying](#check-clicks-and-copying) · [use the mouse](#mouse) ·
 [switch agent modes](#switching-agent-modes) ·
 [start or resume a session](#starting-and-resuming) ·
 [copy text from an agent pane](#1-how-do-i-copy-text-from-the-agent-pane)
@@ -72,6 +72,27 @@ pip install railmux
 # or: pip3 install railmux
 railmux
 ```
+
+### Check clicks and copying
+
+[Choose your terminal and launch method in the interactive guide](https://rightglow.github.io/Railmux/#terminal-setup).
+
+1. Click **Help** in the sidebar and press `Esc` to close it. If clicking does
+   nothing, enable mouse reporting in the terminal on your screen. Press `?`
+   in the sidebar for help. Right-click forwarding has [separate settings](#3-mouse-buttons-or-f8f9-dont-work--whats-wrong).
+2. Drag across a few visible words inside one agent pane. Paste into an empty
+   text editor to check the clipboard.
+
+| How you launched | How copying works |
+|---|---|
+| `railmux ssh HOST` from your computer | Drag without modifiers. Railmux copies locally on release. Use `railmux ssh HOST --no-mouse` for native selection if you can do without Railmux clicks. |
+| Native Windows `railmux` | Drag without modifiers in Windows Terminal. WSL follows the Linux path below. |
+| Direct macOS, Linux or WSL, including `ssh HOST` then `railmux` on Unix | Automatic copying depends on terminal support and permission for OSC 52. Try [native selection](#1-how-do-i-copy-text-from-the-agent-pane) if the clipboard stays empty. |
+
+**Keyboard only** — use `Tab` and `↑↓` in the sidebar, `Space` to preview a
+session, `Enter` to open it, and `Ctrl-B` then `Tab` to switch focus.
+
+### Installation details
 
 To try Devin, use Railmux 0.4.2 or newer on POSIX or WSL and follow the
 [Devin setup](#devin-preview).
@@ -187,7 +208,7 @@ Single-click and `␣` act in the Target pane without moving keyboard focus, but
 Double-click and `Enter` also move focus there. The terminal must report mouse
 buttons to applications for these actions to reach Railmux. Right-click
 reporting is sometimes a separate setting from ordinary mouse reporting; see
-[FAQ 2](#2-mouse-buttons-or-f8f9-dont-work--whats-wrong).
+[FAQ 3](#3-mouse-buttons-or-f8f9-dont-work--whats-wrong).
 
 Copying text out of an agent pane also depends on the connection and terminal;
 see [FAQ 1](#1-how-do-i-copy-text-from-the-agent-pane).
@@ -343,8 +364,11 @@ Click the scope beside **Running**
 or press `a` while Running has focus to toggle between the current CLI and
 all running agents. When all visible rows in **Running → All** belong to
 one project, its name appears once in the header. Set agent visibility in `railmux config` under
-**Program paths → Agent visibility**. The Mode menu
-can still show Running sessions for a hidden or unavailable CLI.
+**Program paths → Agent visibility**. Open Mode with `m` to recheck the
+executables on the host running your agents. Missing CLIs appear dimmed as
+**Unavailable**. If a CLI still has a running session, you can switch to it
+to access that session even when the CLI is hidden or unavailable. Install
+the missing executable or configure its path before starting another session.
 
 ### Devin preview
 
@@ -684,6 +708,10 @@ on their next history refresh.
   earlier turns from the Codex session file and keeps live viewport colors.
   While reading an answer in local history, the top row can show its prompt.
   Wrapped web links retain their full destination in the scrollback.
+  While a Codex `/btw` side chat is visible, hover over either conversation
+  to scroll it with the wheel. Codex handles scrolling in both conversations,
+  including Page Up/Down in the focused one. Close the side chat to resume
+  local history after the next refresh.
 - **Devin** defaults to `local` in `railmux ssh`, using Devin's styled tmux
   scrollback. Select `native` to send scroll input through tmux to Devin's
   terminal. Direct POSIX and WSL attaches use tmux and provider scrolling.
@@ -762,13 +790,21 @@ visible viewport; it does not autoscroll or merge application soft-wrapped
 physical lines. A click without drag is replayed normally, including pane focus
 and double-click actions.
 
-**OSC 52** (iTerm2, kitty, WezTerm, Alacritty, foot, Windows Terminal):
-drag-select in the agent pane copies to the local clipboard automatically,
-over ordinary SSH, no Shift needed. (iTerm2: enable *Settings → General →
-Selection → "Applications in terminal may access clipboard"*.)
+**Direct macOS, Linux or WSL** — drag-to-copy can work over ordinary SSH
+when the local terminal permits OSC 52 clipboard writes. In iTerm2, check
+*Settings → General → Selection → Applications in terminal may access clipboard*.
 
-**Without OSC 52** (Terminal.app, etc.): press **F9** to hide the sidebar →
-**Shift‑drag** to select → `Cmd+C` / `Ctrl+C` to copy → **F9** to return.
+**Native selection fallback** — use your local terminal's selection override
+and its **Copy** command. Press `F9` to hide the sidebar if it gets in the way.
+Bare `Ctrl+C` can interrupt the running agent.
+
+| Terminal on your screen | Try this |
+|---|---|
+| [Terminal.app](https://support.apple.com/guide/terminal/turn-on-mouse-reporting-trmlc69728a5/mac) | Turn off **View → Allow Mouse Reporting**, select text and use `Cmd+C`. Turn it back on for clicks. |
+| [iTerm2](https://iterm2.com/3.0/documentation-general-usage.html) | Hold Option while dragging, then use `Cmd+C`. |
+| Linux desktop terminal | Many use Shift-drag, then `Ctrl+Shift+C`. Check your terminal's bindings. |
+| [Windows Terminal](https://learn.microsoft.com/windows/terminal/customize-settings/interaction) including WSL | Try Shift-drag, then the terminal's Copy action. |
+| [VS Code](https://code.visualstudio.com/docs/terminal/basics) or Cursor integrated terminal | VS Code uses Alt-drag on Windows and Linux. On macOS, enable `terminal.integrated.macOptionClickForcesSelection` and Option-drag. Check editor-specific settings in Cursor. |
 
 > `Ctrl-B z` also toggles fullscreen (built into tmux) but zooms whichever
 > pane has focus — it may fullscreen the sidebar instead of the agent.
