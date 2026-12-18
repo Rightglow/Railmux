@@ -993,6 +993,16 @@ def _list_agent_panes(
                 f"{transcript_locator.session_id}"
             )
         )
+        history_identity = route_server_identity
+        if (
+            codex_pane and transcript_backed and transcript_locator is not None
+            and (codex_history_policy == "local" or canonical_history)
+            and "_" in transcript_locator.path.stem
+            and tmux_server.codex_segment_thread(transcript_locator.path)
+        ):
+            # Segment rotation changes transcript row coordinates, not the
+            # provider branch or the pane that receives input.
+            history_identity += ":" + transcript_locator.path.name
         rows.append(
             (
                 fields[2] == "1",
@@ -1022,7 +1032,7 @@ def _list_agent_panes(
                         # route_generation. Invalidate this pane's overlay
                         # when its effective wheel policy changes.
                         (2 if native_history else 1) if devin_pane or cursor_pane
-                        else _history_generation(history_marker, route_server_identity)
+                        else _history_generation(history_marker, history_identity)
                     ),
                     route_generation=_route_generation(
                         route_server_identity,
@@ -1649,11 +1659,16 @@ def _render_history_line(pyte: object, line: bytes, width: int) -> bytes:
     return _render_history_lines(pyte, (line,), width)[0]
 
 
-def _read_transcript_tail(fd: int) -> tuple[str, bool]:
+def _read_transcript_tail(fd: int, budget: int | None = None) -> tuple[str, bool]:
     """Read a bounded, whole-record suffix from an already validated file."""
     size = os.fstat(fd).st_size
-    start = max(0, size - _TRANSCRIPT_MAX_BYTES)
-    os.lseek(fd, start, os.SEEK_SET)
+    limit = _TRANSCRIPT_MAX_BYTES if budget is None else min(budget, _TRANSCRIPT_MAX_BYTES)
+    start = max(0, size - max(0, limit))
+    if start == size:
+        return "", size > 0
+    # Inspect the preceding delimiter so an exact-fit record is retained.
+    os.lseek(fd, max(0, start - 1), os.SEEK_SET)
+    partial = start > 0 and os.read(fd, 1) != b"\n"
     chunks: list[bytes] = []
     remaining = size - start
     while remaining:
@@ -1663,7 +1678,7 @@ def _read_transcript_tail(fd: int) -> tuple[str, bool]:
         chunks.append(chunk)
         remaining -= len(chunk)
     raw = b"".join(chunks)
-    if start:
+    if partial:
         newline = raw.find(b"\n")
         raw = b"" if newline < 0 else raw[newline + 1 :]
     return raw.decode("utf-8", errors="replace"), start > 0
@@ -1814,12 +1829,12 @@ def _codex_earlier_raw_segments(
         truncated = False
         remaining = budget
         for fd, size in reversed(opened):
-            if size > remaining:
-                truncated = True
+            raw, truncated = _read_transcript_tail(fd, remaining)
+            if raw:
+                chunks.append(raw)
+            if truncated:
                 break
             remaining -= size
-            raw, _cut = _read_transcript_tail(fd)
-            chunks.append(raw)
         chunks.reverse()
         return chunks, truncated
     except OSError:
@@ -1849,7 +1864,14 @@ def _codex_earlier_history(
                 (segment, fd,
                  (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size)))
         signature = tuple((str(item[0]), item[2]) for item in opened)
-        key = (str(path), width, budget // (1024 * 1024))
+        # Reuse finished history as the live file grows, but never serve
+        # a cached suffix larger than the current allowance.
+        total_size = sum(item[2][3] for item in opened)
+        if total_size <= budget:
+            budget = total_size
+        elif budget >= 1024 * 1024:
+            budget -= budget % (1024 * 1024)
+        key = (str(path), width, budget)
         cached = _CODEX_SEGMENT_CACHE.get(key)
         if cached is not None and cached[0] == signature:
             _CODEX_SEGMENT_CACHE.move_to_end(key)
@@ -1859,12 +1881,12 @@ def _codex_earlier_history(
         remaining = budget
         for index in range(len(opened) - 1, -1, -1):
             _segment, fd, identity = opened[index]
-            if identity[3] > remaining:
-                truncated = True
+            raw, truncated = _read_transcript_tail(fd, remaining)
+            if raw:
+                raw_segments.append((index, raw))
+            if truncated:
                 break
             remaining -= identity[3]
-            raw, _cut = _read_transcript_tail(fd)
-            raw_segments.append((index, raw))
         raw_segments.reverse()
         has_later_rollback = any(
             '"thread_rolled_back"' in seg_raw for _idx, seg_raw in raw_segments[1:]
@@ -1875,12 +1897,12 @@ def _codex_earlier_history(
                 render_codex_native(
                     io.StringIO(combined),
                     width,
-                    header=bool(raw_segments) and raw_segments[0][0] == 0,
+                    header=not truncated and bool(raw_segments) and raw_segments[0][0] == 0,
                 )
             )
         else:
             text = "".join(
-                "".join(render_codex_native(io.StringIO(seg_raw), width, header=idx == 0))
+                "".join(render_codex_native(io.StringIO(seg_raw), width, header=idx == 0 and not truncated))
                 for idx, seg_raw in raw_segments
             )
         _CODEX_SEGMENT_CACHE[key] = (signature, text, truncated)
@@ -1936,7 +1958,7 @@ def _transcript_rows(
             except OSError:
                 return None
             if source.provider == "codex":
-                budget = max(0, _TRANSCRIPT_MAX_BYTES - len(raw))
+                budget = max(0, _TRANSCRIPT_MAX_BYTES - info.st_size)
                 if '"thread_rolled_back"' in raw:
                     earlier_raw, earlier_truncated = _codex_earlier_raw_segments(
                         source.path, budget,

@@ -705,7 +705,9 @@ on their next history refresh.
 - **Codex** defaults to `native`. Choose `local` for Railmux-managed scrolling.
   When tmux has scrollback, Railmux keeps the original terminal styling. When
   Codex uses the alternate screen without tmux scrollback, Railmux renders
-  earlier turns from the Codex session file and keeps live viewport colors.
+  earlier turns from Codex session files and keeps live viewport colors.
+  Long conversations can span several files. Local history follows new files
+  and includes recent turns from earlier files within its read limit.
   While reading an answer in local history, the top row can show its prompt.
   Wrapped web links retain their full destination in the scrollback.
   While a Codex `/btw` side chat is visible, hover over either conversation

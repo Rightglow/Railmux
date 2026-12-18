@@ -1125,6 +1125,30 @@ def test_server_restart_changes_history_generation(monkeypatch):
     )
 
 
+def test_segment_rotation_changes_local_history_epoch_but_not_input_route(monkeypatch, tmp_path):
+    server = fast_display_server
+    sid = "019fc7c1-a27c-7ae0-9937-7570552a112a"
+    segment = "019fc605-5188-7212-bc48-ea023fe8b73c"
+
+    def pane(suffix, policy):
+        path = tmp_path / f"rollout-2026-08-04T02-49-33-{sid}{suffix}.jsonl"
+        path.write_text('{"type":"response_item"}\n')
+        marker = server.tmux_server.encode_transcript_source("codex", sid, path)
+        monkeypatch.setattr(server, "_terminal_history_policies", lambda: (policy, "local", "local"))
+        monkeypatch.setattr(subprocess, "check_output", lambda *a, **kw: (
+            "$4 @1 0 1 %1 101 0 0 30 20 0 0 0     9001 %1 \n"
+            f"$4 @1 0 0 %8 108 31 0 49 20 0 1 1  {marker} {sid}  9001 %1 \n"
+        ))
+        return server._list_agent_panes("$4")[0]
+
+    first = pane("", "local")
+    next_file = pane("_" + segment, "local")
+    assert first.history_generation != next_file.history_generation
+    assert first.route_generation == next_file.route_generation
+    assert not next_file.canonical_history
+    assert first.history_generation == pane("_" + segment, "native").history_generation
+
+
 def test_server_accepts_canonical_history_only_for_matching_transcript(
     monkeypatch,
     tmp_path,
@@ -2680,6 +2704,28 @@ def test_transcript_rows_render_live_codex_items_as_codex_tui(tmp_path):
     finally:
         fast_display_server._TRANSCRIPT_CACHE.clear()
         fast_display_server._TRANSCRIPT_FORMAT_CACHE.clear()
+
+
+def test_large_previous_segment_keeps_complete_tail_within_budget(tmp_path, monkeypatch):
+    server = fast_display_server
+    previous = tmp_path / "previous.jsonl"
+    live = tmp_path / "live.jsonl"
+    monkeypatch.setattr(server.tmux_server, "codex_earlier_segments", lambda _: [previous])
+
+    def prompt(text):
+        return json.dumps({"type": "event_msg", "payload": {
+            "type": "item_completed", "item": {"type": "UserMessage",
+            "content": [{"type": "text", "text": text}]}}}) + "\n"
+
+    tail = prompt("last complete turn")
+    previous.write_text(prompt("old " * 500) + tail)
+    assert server._codex_earlier_raw_segments(live, len(tail)) == ([tail], True)
+    budget = len(tail) + 10
+    assert server._codex_earlier_raw_segments(live, budget) == ([tail], True)
+    rendered, cut = server._codex_earlier_history(live, 80, budget)
+    assert cut and "last complete turn" in rendered and "old " not in rendered
+    assert server._codex_earlier_history(live, 80, 5) == ("", True)
+    assert server._codex_earlier_raw_segments(live, 0) == ([], True)
 
 
 def test_transcript_rows_join_earlier_codex_rollout_segments(tmp_path):

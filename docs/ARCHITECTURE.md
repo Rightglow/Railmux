@@ -705,9 +705,15 @@ summarize the reply across paragraph breaks. Codex continues a long thread
 in `rollout-<time>-<thread>_<segment>.jsonl` files that each hold only their
 own turns; transcript locators accept those names, and the helper prepends the
 same thread's earlier segments under the same sessions root, opened with the
-same owned-regular-file rule, within the shared transcript byte budget. Their
-rendering is cached by exact file identity because finished segments do not
-change. Web destinations are kept on wrapped links in prose, tables, and
+same owned-regular-file rule, within the shared transcript byte budget.
+When a previous file exceeds the remaining allowance, keep its newest
+complete records. Cache finished segments by file identity and byte allowance.
+
+The thread UUID precedes the optional segment UUID. A newer segment of the
+same thread refreshes the live locator after the pane's process tree opens
+that file on procfs systems. This changes the projected history cache epoch
+without changing input routing or establishing a rewind. Native scrolling
+keeps its existing epoch. Web destinations are kept on wrapped links in prose, tables, and
 literal code rows. OSC 8 carries the full URL on each rendered fragment.
 For Codex 0.167 and later, a cramped table projects as key/value records
 when the grid would fragment too many cells. Matching the live layout lets

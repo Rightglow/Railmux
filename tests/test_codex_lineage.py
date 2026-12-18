@@ -204,6 +204,46 @@ def test_same_codex_generation_does_not_manufacture_rollback(tmp_path) -> None:
     app._stamp_running.assert_not_called()
 
 
+def test_same_thread_advances_only_to_open_segment(tmp_path, monkeypatch):
+    sid = "019fc605-5188-7212-bc48-ea023fe8b73c"
+    segment = "019fc7c1-a27c-7ae0-9937-7570552a112a"
+    project = Project(tmp_path, "-project", Path(), 1, 0.0)
+    previous = tmp_path / f"rollout-2026-08-03T13-13-03-{sid}.jsonl"
+    current = tmp_path / f"rollout-2026-08-04T13-13-03-{sid}_{segment}.jsonl"
+    running = _Running(
+        key=sid, tmux_name="cx-test", label="test", project=project, session_type="codex",
+        codex_canonical_session_id=sid, codex_baseline_rollback_count=3,
+        codex_history_generation_stamped=True, codex_history_path=previous,
+    )
+    meta = SessionMeta(
+        project=project, session_id=sid, jsonl_path=current, title="test",
+        message_count=2, token_total=0, last_mtime=2.0, session_type="codex",
+    )
+    app = App.__new__(App)
+    app._codex_home_path = lambda: tmp_path
+    app._codex_real_pane_identity = lambda _: tmux_ctl.PaneIdentity(
+        "%9", 123, "railmux", "$4", "@5", False, 80, 24)
+    monkeypatch.setattr(tmux_ctl, "proc_fs_available", lambda: True)
+    probe = MagicMock(return_value=False)
+    monkeypatch.setattr(tmux_ctl, "process_tree_has_rollout", probe)
+    stamp = MagicMock(return_value=True)
+    monkeypatch.setattr(tmux_ctl, "set_pane_user_option", stamp)
+    generation = tmux_ctl.RAILMUX_CANONICAL_HISTORY_PREFIX + sid
+    monkeypatch.setattr(tmux_ctl, "pane_user_option", lambda *_: generation)
+    app._sync_codex_rewind_scrollback(running, meta, None, {})
+    stamp.assert_not_called()
+    probe.assert_called_once_with(123, tmp_path / "sessions", current)
+    probe.return_value = True
+    app._sync_codex_rewind_scrollback(running, meta, None, {})
+    app._sync_codex_rewind_scrollback(running, meta, None, {})
+    stamp.assert_called_once_with(
+        "%9", tmux_server.TRANSCRIPT_SOURCE_OPTION,
+        tmux_server.encode_transcript_source("codex", sid, current),
+    )
+    assert running.codex_history_path == current
+    assert running.codex_baseline_rollback_count == 3
+
+
 def test_codex_resume_bootstrap_child_keeps_raw_history(
     monkeypatch, tmp_path,
 ) -> None:

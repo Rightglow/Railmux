@@ -458,6 +458,18 @@ def test_open_rollout_uuids_filters_to_sessions_dir(tmp_path):
     assert ids == {_UUID_A}
 
 
+def test_segment_fd_distinguishes_thread_from_current_file(tmp_path, monkeypatch):
+    first = tmp_path / f"rollout-2026-07-14T01-00-00-{_UUID_A}.jsonl"
+    current = tmp_path / f"rollout-2026-07-15T02-00-00-{_UUID_A}_{_UUID_B}.jsonl"
+    monkeypatch.setattr(tmux_ctl, "descendant_pids", lambda pid: [12])
+    monkeypatch.setattr(os, "listdir", lambda path: ["3"] if path == "/proc/12/fd" else [])
+    monkeypatch.setattr(os, "readlink", lambda path: str(current))
+    assert open_rollout_uuids_for_pid(12, tmp_path) == {_UUID_A}
+    assert tmux_ctl.process_tree_has_rollout(11, tmp_path, current)
+    assert not tmux_ctl.process_tree_has_rollout(11, tmp_path, first)
+    assert tmux_ctl.rollout_uuid_from_path(tmp_path / f"other_{_UUID_B}.jsonl") is None
+
+
 def test_open_rollout_uuids_handles_missing_proc():
     with patch("os.listdir", side_effect=FileNotFoundError):
         assert open_rollout_uuids_for_pid(999, Path("/nope")) == set()

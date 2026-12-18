@@ -510,12 +510,18 @@ def open_transcript_source(raw: str) -> tuple[TranscriptSource, int] | None:
     return source, fd
 
 
+_CODEX_UUID = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
 _CODEX_SEGMENT_RE = re.compile(
     r"rollout-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-"
-    r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
-    r"[0-9a-fA-F]{12})(?:_[0-9a-fA-F-]{36})?\.jsonl\Z"
+    rf"({_CODEX_UUID})(?:_{_CODEX_UUID})?\.jsonl\Z"
 )
 _CODEX_SEGMENT_LIMIT = 64
+
+
+def codex_segment_thread(path: Path) -> str | None:
+    """Thread identity shared by the initial rollout and numbered segments."""
+    match = _CODEX_SEGMENT_RE.fullmatch(path.name)
+    return match.group(1) if match is not None else None
 
 
 def codex_earlier_segments(path: Path) -> list[Path]:
@@ -534,9 +540,7 @@ def codex_earlier_segments(path: Path) -> list[Path]:
         candidates = sorted(
             candidate
             for candidate in root.glob(f"*/*/*/rollout-*-{match.group(1)}*.jsonl")
-            if _CODEX_SEGMENT_RE.fullmatch(candidate.name) is not None
-            and _CODEX_SEGMENT_RE.fullmatch(candidate.name).group(1)
-            == match.group(1)
+            if codex_segment_thread(candidate) == match.group(1)
             and candidate.name < path.name
         )
     except OSError:

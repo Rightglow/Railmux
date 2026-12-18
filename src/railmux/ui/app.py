@@ -623,6 +623,7 @@ class _Running:
     # continuation and compaction checkpoints without a user rewind.
     codex_baseline_rollback_count: int = 0
     codex_history_generation_stamped: bool = False
+    codex_history_path: Path | None = None
     # Stable aliases selected at Codex launch.  This is repair intent only;
     # unlike ``lease_session_ids`` it never claims that an OS lock is held.
     lease_anchor_ids: frozenset[str] = frozenset()
@@ -11072,7 +11073,23 @@ class App:
             self._stamp_running(running)
             return
         if current_id == previous_id:
+            previous_path = running.codex_history_path
             if not running.codex_history_generation_stamped:
+                self._stamp_codex_history_state(running, meta)
+            elif (
+                previous_path is not None and previous_path != meta.jsonl_path
+                and meta.jsonl_path.name > previous_path.name
+                and "_" in meta.jsonl_path.stem
+                and tmux_server.codex_segment_thread(meta.jsonl_path) == current_id
+            ):
+                if tmux_ctl.proc_fs_available():
+                    pane = self._codex_real_pane_identity(running)
+                    if pane is None or not tmux_ctl.process_tree_has_rollout(
+                        pane.pane_pid, self._codex_home_path() / "sessions", meta.jsonl_path,
+                    ):
+                        return
+                # A long thread can continue in a new file without a rewind.
+                # Keep the existing rollback epoch and refresh only the locator.
                 self._stamp_codex_history_state(running, meta)
             return
         if (running.is_legacy or meta.forked_from_id != previous_id
@@ -11212,6 +11229,8 @@ class App:
         generation_stamped = all(generation_results)
         running.codex_history_generation_stamped = bool(
             transcript_stamped and generation_stamped)
+        if running.codex_history_generation_stamped:
+            running.codex_history_path = meta.jsonl_path
 
     def _maybe_resort_running(self) -> None:
         """Re-order the Running registry by recency, at most once per minute.

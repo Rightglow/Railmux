@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.4.dev9] - 2026-12-18
+
+### Fixed
+
+- Keep Codex local history current when a long conversation moves to a new
+  file. Retain recent turns from the previous file even when it is too large
+  to read in full.
+
 ## [0.5.4.dev8] - 2026-12-16
 
 ### Changed

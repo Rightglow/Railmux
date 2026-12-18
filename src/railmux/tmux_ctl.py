@@ -19,6 +19,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Optional
 
+from railmux import tmux_server
 from railmux.runtime_config import TMUX_BINARY_ENV
 
 
@@ -527,9 +528,7 @@ def session_has_child(session_name: str) -> bool | None:
         return None
 
 
-# A Codex rollout is stored as ``rollout-<timestamp>-<uuid>.jsonl``; the trailing
-# UUID is the session_id railmux binds a placeholder to (#12). Match the standard
-# 8-4-4-4-12 hex form anchored to the ``.jsonl`` suffix.
+# Older, unsegmented rollout names can have a nonstandard timestamp.
 _ROLLOUT_UUID_RE = re.compile(
     r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
     r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\.jsonl$"
@@ -537,7 +536,9 @@ _ROLLOUT_UUID_RE = re.compile(
 
 
 def rollout_uuid_from_path(path: Path) -> str | None:
-    """Return the filename UUID for a canonical Codex rollout path."""
+    """Return the thread UUID, never the suffix of a continuation file."""
+    if "_" in path.stem:
+        return tmux_server.codex_segment_thread(path)
     match = _ROLLOUT_UUID_RE.search(path.name)
     return match.group(1) if match is not None else None
 
@@ -654,7 +655,23 @@ def wait_for_processes_exit(pids: tuple[int, ...], timeout: float = 2.0,
 
 
 def open_rollout_uuids_for_pid(pid: int, sessions_dir: Path) -> set[str]:
-    """UUIDs of ``*.jsonl`` rollout files under *sessions_dir* that *pid* holds
+    """Return logical thread IDs, even when the writer rotated files."""
+    return {
+        thread for path in _open_jsonl_paths(pid, sessions_dir)
+        if (thread := rollout_uuid_from_path(path)) is not None
+    }
+
+
+def process_tree_has_rollout(pid: int, sessions_dir: Path, path: Path) -> bool:
+    """Check the exact segment, since several files can share a thread ID."""
+    target = Path(os.path.realpath(path))
+    if target in _open_jsonl_paths(pid, sessions_dir):
+        return True
+    return any(target in _open_jsonl_paths(child, sessions_dir) for child in descendant_pids(pid))
+
+
+def _open_jsonl_paths(pid: int, sessions_dir: Path) -> set[Path]:
+    """Paths of ``*.jsonl`` rollout files under *sessions_dir* that *pid* holds
     open, read from ``/proc/<pid>/fd/*``.
 
     Returns an empty set when the process is gone, ``/proc`` fd access is denied,
@@ -665,7 +682,7 @@ def open_rollout_uuids_for_pid(pid: int, sessions_dir: Path) -> set[str]:
     except OSError:
         return set()
     root = os.path.realpath(sessions_dir)
-    ids: set[str] = set()
+    paths: set[Path] = set()
     for fd in fds:
         try:
             target = os.readlink(os.path.join(fd_dir, fd))
@@ -678,10 +695,8 @@ def open_rollout_uuids_for_pid(pid: int, sessions_dir: Path) -> set[str]:
         # can never be mistaken for a rollout.
         if real != root and not real.startswith(root + os.sep):
             continue
-        m = _ROLLOUT_UUID_RE.search(os.path.basename(real))
-        if m:
-            ids.add(m.group(1))
-    return ids
+        paths.add(Path(real))
+    return paths
 
 
 def process_tree_rollout_ids(
