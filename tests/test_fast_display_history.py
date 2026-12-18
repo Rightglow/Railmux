@@ -408,6 +408,13 @@ def test_codex_btw_draft_confirmation_replaces_tab_strip(prefix):
     assert not fast_display_history.codex_side_chat_visible((*rows[:-1], b""), 100)
 
 
+def test_full_width_codex_file_reader_stays_native_without_composer():
+    header = (" report.csv ×".ljust(84) + "+  ›").encode()
+    footer = " esc close · ↑/↓ read · f3 find".encode()
+    assert fast_display_history.codex_side_chat_visible((header, b"data", footer), 90)
+    assert not fast_display_history.codex_side_chat_visible((header, b"data", b""), 90)
+
+
 def test_forced_policy_prefetch_preserves_other_pane_history_position():
     view = LocalHistoryView()
     first = InputFrameDecoder().feed(view.begin_prefetch(1.0))[0]

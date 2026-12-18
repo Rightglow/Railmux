@@ -2649,6 +2649,79 @@ def test_codex_btw_temporarily_delegates_local_history(monkeypatch, layout):
     assert view.viewports["%9"].offset == 1
 
 
+@pytest.mark.parametrize("panel", ["report.csv", "Diff", "Side chat"])
+def test_local_codex_split_routes_history_and_live_selection(monkeypatch, panel):
+    from dataclasses import replace
+    from railmux.fast_display_history import LocalHistoryView
+    from railmux.fast_display_input import LocalTextSelection, SgrMouseEvent
+    from railmux.fast_display_protocol import HistoryBatch, decode_history_prefetch, encode_history_batch
+
+    server = fast_display_server
+    terminal = server._extended_pyte(__import__("pyte"))
+    view = LocalHistoryView()
+    pane = server._PaneGeometry(
+        "%8", 8, 1, 106, 5, mouse_forwardable=True, transcript_source="marker",
+        transcript_provider="codex", transcript_backed=True, codex_history_policy="local",
+    )
+    transcript = MagicMock(return_value=server._TranscriptCacheEntry(
+        (1, 2, 3, 4), (b"earlier line",) * 100, False,
+    ))
+    monkeypatch.setattr(server, "_transcript_rows", transcript)
+
+    def capture(width, policy="local", mouse=True):
+        def row(text, side, wide=0):
+            return (text + " " * (width - len(text) - wide) + "│" + side).encode()
+        rows = (
+            row("› 中文", " " + panel.ljust(10) + " ×" + " " * (106 - width - 20) + "+  ›", 2),
+            row("answer", "native text"),
+            row("", "more"),
+            row("› ", ""),
+            row("model", "esc close"),
+        )
+        monkeypatch.setattr(subprocess, "check_output", lambda argv, **kw:
+            b"\n".join(rows) + f"\n{argv[-1].split()[0]} 0 5 1\n".encode())
+        frame = InputFrameDecoder().feed(view.begin_prefetch(time.monotonic(), force=True))[0]
+        rid, depth = decode_history_prefetch(frame.data)
+        target = replace(pane, mouse_forwardable=mouse, codex_history_policy=policy)
+        snap = server._capture_pane_history(terminal, target, rid, depth)
+        assert ServerMessageDecoder().feed(encode_history_snapshot(snap)) == [snap]
+        batch, = ServerMessageDecoder().feed(encode_history_batch(HistoryBatch(rid, (snap,))))
+        screen = (b"",) + tuple(b" " * pane.x + line for line in rows)
+        return snap, screen, view.accept_prefetch(batch)
+
+    snap, screen, _ = capture(69)
+    assert (snap.width, snap.native_right_width) == (69, 37)
+    assert transcript.call_args.args[2] == 69
+    assert not any(b"native text" in line or "│".encode() in line for line in snap.lines)
+    assert view.side_chat_layout_changed(screen)
+    assert view.wheel(SgrMouseEvent(b"left", 64, 11, 3, True)).render_history
+    assert view.page(b"\x1b[5~", 10, 2).render_history
+    frozen = view.overlays()
+    assert frozen[0][0].width == 69
+    assert view.page(b"\x1b[5~", 80, 2).forwarded_input == b"\x1b[5~"
+    for button in (64, 65):
+        assert view.wheel(SgrMouseEvent(b"right", button, 79, 3, True)).forwarded_input == b"right"
+    assert view.overlays() == frozen
+    for x, expected in ((9, b"earlier"), (79, b"native ")):
+        select = LocalTextSelection()
+        event = SgrMouseEvent(b"down", 0, x, 3, True)
+        source = view.selection_source(event, screen)
+        select.pointer_event(event, source)
+        assert not select.validate_routes(view.visible_routes)
+        select.pointer_event(SgrMouseEvent(b"drag", 32, x + 6, 3, True), None)
+        result = select.pointer_event(SgrMouseEvent(b"up", 0, x + 6, 3, False), None)
+        assert result.copy_data == expected.rstrip()
+    resized, changed, action = capture(64, mouse=False)
+    assert action.restore_live and not view.overlays()
+    assert view.side_chat_layout_changed(changed)
+    assert resized.width == 64
+    assert not view.wheel(SgrMouseEvent(b"up", 64, 90, 3, True)).forwarded_input
+    assert view.page(b"\x1b[5~", 90, 2).forwarded_input == b"\x1b[5~"
+    native, _, _ = capture(69, policy="native")
+    assert native.width == 106 and not native.transcript_backed
+    assert view.wheel(SgrMouseEvent(b"up", 64, 11, 3, True)).forwarded_input == b"up"
+
+
 def test_terminal_history_policies_reread_changed_settings(monkeypatch, tmp_path):
     from railmux import settings
 

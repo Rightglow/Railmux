@@ -710,10 +710,11 @@ on their next history refresh.
   and includes recent turns from earlier files within its read limit.
   While reading an answer in local history, the top row can show its prompt.
   Wrapped web links retain their full destination in the scrollback.
-  While a Codex `/btw` side chat is visible, hover over either conversation
-  to scroll it with the wheel. Codex handles scrolling in both conversations,
-  including Page Up/Down in the focused one. Close the side chat to resume
-  local history after the next refresh.
+  When Codex opens a file, diff, or `/btw` chat on the right, scroll over the
+  main conversation to read local history. Codex scrolls the right panel.
+  Drag inside either column to copy. A full-width side panel or an uncertain
+  split stays native. Resizing or closing a split returns the pane to live
+  output as the history layout refreshes.
 - **Devin** defaults to `local` in `railmux ssh`, using Devin's styled tmux
   scrollback. Select `native` to send scroll input through tmux to Devin's
   terminal. Direct POSIX and WSL attaches use tmux and provider scrolling.

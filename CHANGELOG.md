@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.4.dev10] - 2026-12-18
+
+### Changed
+
+- Keep Local history available in the main Codex conversation while a
+  file, diff, or `/btw` chat stays live on the right. Update both the SSH
+  client and remote helper for display protocol 20.
+
 ## [0.5.4.dev9] - 2026-12-18
 
 ### Fixed

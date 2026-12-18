@@ -682,13 +682,22 @@ pane capture, which for Codex's alternate screen means forwarding the wheel to
 Codex. `local` is the explicit user authority to replace only that
 alternate-screen, zero-scrollback view with a transcript projection; a pane
 with real tmux scrollback (for example `--no-alt-screen`) still uses raw
-capture. A visible Codex `/btw` tab strip in the alternate screen with zero
-scrollback suspends both local and canonical transcript projection. The two
-chats share one tmux pane but have independent scroll positions. The helper
-recognizes the tab controls and divider or full-width composer in the live
-capture. Omitting transcript and pinned prompt metadata invalidates that
-pane's frozen viewport and rejects late transcript pages. The next capture
-without the strip reapplies the configured policy and normal rewind checks.
+capture.
+
+For a Codex right panel in Local mode the helper verifies the tab strip and
+one continuous divider at a supported display column. Only the main column
+is spliced with transcript history at its own width. Full-width readers,
+draft confirmations, ambiguous splits and layouts with a visible Command
+Center alongside the right panel keep native scrolling. A missing transcript
+also leaves the capture intact.
+
+Protocol v20 adds the native right width (including the divider) to both
+history messages. The original pane ID and input generation still identify
+one physical pane. The overlay and pinned prompt cover only the main column.
+The controller routes wheel and Page events by column, clips selection on
+each side of the divider and reads right-side text from the live screen.
+A change of either width invalidates frozen rows and late deep snapshots.
+The SSH client and helper must agree on the new protocol before attaching.
 
 The capture obtains the history depth and alternate-screen flag in the
 same tmux command queue as the styled rows, from the exact inner pane for

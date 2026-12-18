@@ -11,7 +11,7 @@ from enum import IntEnum, IntFlag
 
 DISPLAY_MAGIC = b"RMUXD17\x00"
 INPUT_MAGIC = b"RMUXK17\x00"
-PROTOCOL_VERSION = 19
+PROTOCOL_VERSION = 20
 REMOTE_CONFIG_PROTOCOL = 1
 LENGTH_BYTES = 4
 REMOTE_HELLO_PREFIX = b"RAILMUX-REMOTE/1 "
@@ -35,10 +35,10 @@ MAX_IMAGE_BYTES = 16 * 1024 * 1024
 MAX_IMAGE_CHUNK_BYTES = 48 * 1024
 MAX_IMAGE_RESULT_BYTES = 1024
 _UPDATE_METADATA = struct.Struct(">BIHHHHBHI")
-_HISTORY_METADATA = struct.Struct(">IIHHHHBQQQQI")
+_HISTORY_METADATA = struct.Struct(">IIHHHHBHQQQQI")
 _HISTORY_REQUEST = struct.Struct(">IHHH")
 _HISTORY_BATCH_METADATA = struct.Struct(">II")
-_HISTORY_PANE_METADATA = struct.Struct(">IHHHHBQQQQ")
+_HISTORY_PANE_METADATA = struct.Struct(">IHHHHBHQQQQ")
 _PREFETCH_HISTORY_REQUEST = struct.Struct(">IH")
 _PATH_REQUEST = struct.Struct(">IIH")
 _PATH_RESULT = struct.Struct(">IBBH")
@@ -171,6 +171,19 @@ class HistorySnapshot:
     route_generation: int = 0
     # An empty string enables Codex context when no earlier prompt was retained.
     codex_prompt_context: str | None = None
+    # width covers the history overlay. Additional cells to its right
+    # (including the divider) still belong to this physical tmux pane.
+    native_right_width: int = 0
+
+    def native_panel(self) -> HistorySnapshot | None:
+        """Live selection bounds excluding the divider, with the same input target."""
+        if not self.native_right_width:
+            return None
+        return HistorySnapshot(
+            self.request_id, self.pane_id, self.x + self.width + 1, self.y,
+            self.native_right_width - 1, self.height, mouse_forwardable=self.mouse_forwardable,
+            generation=self.generation, route_generation=self.route_generation,
+        )
 
 
 @dataclass(frozen=True)
@@ -341,6 +354,11 @@ def _validate_history_capabilities(capabilities: int) -> None:
 
 
 def _validate_history_timeline(snapshot: HistorySnapshot) -> None:
+    if snapshot.native_right_width and not (
+        snapshot.transcript_backed and snapshot.codex_prompt_context is not None
+        and 2 <= snapshot.native_right_width <= MAX_WIDTH - snapshot.x - snapshot.width
+    ):
+        raise ValueError("invalid native sidebar width")
     if not (
         0 <= snapshot.timeline_start <= 0xFFFFFFFFFFFFFFFF
         and 0 <= snapshot.timeline_end <= 0xFFFFFFFFFFFFFFFF
@@ -376,6 +394,7 @@ def encode_history_snapshot(snapshot: HistorySnapshot) -> bytes:
                 snapshot.timeline_start,
                 snapshot.timeline_end,
                 snapshot.codex_prompt_context is not None,
+                snapshot.native_right_width,
             )
         ):
             raise ValueError("a rejected history response must be empty")
@@ -410,6 +429,7 @@ def encode_history_snapshot(snapshot: HistorySnapshot) -> bytes:
         snapshot.width,
         snapshot.height,
         _history_capabilities(snapshot),
+        snapshot.native_right_width,
         snapshot.generation,
         snapshot.route_generation,
         snapshot.timeline_start,
@@ -463,6 +483,7 @@ def encode_history_batch(batch: HistoryBatch) -> bytes:
             snapshot.width,
             snapshot.height,
             _history_capabilities(snapshot),
+            snapshot.native_right_width,
             snapshot.generation,
             snapshot.route_generation,
             snapshot.timeline_start,
@@ -761,6 +782,7 @@ class ServerMessageDecoder:
                         width,
                         height,
                         raw_capabilities,
+                        native_right_width,
                         generation,
                         route_generation,
                         timeline_start,
@@ -784,6 +806,7 @@ class ServerMessageDecoder:
                                 height,
                                 lines,
                                 raw_capabilities,
+                                native_right_width,
                                 generation,
                                 route_generation,
                                 timeline_start,
@@ -826,6 +849,7 @@ class ServerMessageDecoder:
                         timeline_start=timeline_start,
                         timeline_end=timeline_end,
                         codex_prompt_context=prompt_context,
+                        native_right_width=native_right_width,
                     )
                     if pane_id is not None:
                         _validate_history_timeline(snapshot)
@@ -858,6 +882,7 @@ class ServerMessageDecoder:
                             width,
                             height,
                             raw_capabilities,
+                            native_right_width,
                             generation,
                             route_generation,
                             timeline_start,
@@ -906,6 +931,7 @@ class ServerMessageDecoder:
                             timeline_start=timeline_start,
                             timeline_end=timeline_end,
                             codex_prompt_context=prompt_context,
+                            native_right_width=native_right_width,
                         )
                         _validate_history_timeline(snapshot)
                         snapshots.append(snapshot)

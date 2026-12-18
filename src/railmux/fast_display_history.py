@@ -281,10 +281,13 @@ def codex_side_chat_visible(rows: Sequence[bytes], width: int) -> bool:
 
         if dividers(header) & dividers(_history_text(rows[1])):
             return True
-    # Narrow and expanded side chats have a full-width tab strip, optionally
-    # prefixed with the previous-tabs arrow, above a full-width composer.
-    return header.startswith((" ", "‹")) and any(
+    # A full-width file or diff has a reader footer instead of a composer.
+    if not header.startswith((" ", "‹")):
+        return False
+    return any(
         _history_text(row).rstrip() == "─" * width for row in rows[1:]
+    ) or any(
+        _history_text(row).strip().startswith("esc close") for row in rows[-3:]
     )
 
 
@@ -412,7 +415,7 @@ class LocalHistoryView:
         self.prefetch_pending_epoch: int | None = None
         self.prefetch_started = 0.0
         self.visible_routes: tuple[HistorySnapshot, ...] = ()
-        self._side_chat_headers: tuple[int, ...] = ()
+        self._side_chat_headers: tuple[tuple[int, int], ...] = ()
         self._routes_ready = False
         self.switch_deadline: float | None = None
         self._switch_origin: frozenset[tuple[str, int]] = frozenset()
@@ -461,11 +464,15 @@ class LocalHistoryView:
         """
         if not self.visible_routes:
             return False
-        headers = tuple(
-            y for y in sorted({route.y for route in self.visible_routes})
-            if 0 <= y < len(rows) and b"+" in rows[y] and "×".encode() in rows[y]
-            for _ in _CODEX_SIDE_CONTROLS.finditer(_history_text(rows[y]))
-        )
+        positions = []
+        for y in sorted({route.y for route in self.visible_routes}):
+            if not 0 <= y < len(rows) or b"+" not in rows[y] or "×".encode() not in rows[y]:
+                continue
+            header = _history_text(rows[y])
+            for match in _CODEX_SIDE_CONTROLS.finditer(header):
+                divider = header.rfind("│", 0, match.start())
+                positions.append((y, sum(map(_display_width, header[:divider])) if divider >= 0 else -1))
+        headers = tuple(positions)
         changed = headers != self._side_chat_headers
         self._side_chat_headers = headers
         return changed
@@ -951,21 +958,20 @@ class LocalHistoryView:
         )
 
     def _route_at_position(self, x: int, y: int) -> HistorySnapshot | None:
-        return next(
-            (
-                route
-                for route in self.visible_routes
-                if self._contains_position(route, x, y)
-            ),
-            None,
-        )
+        for route in self.visible_routes:
+            if self._contains_position(route, x, y):
+                return route
+            if (route.native_right_width and route.y <= y < route.y + route.height
+                    and route.x + route.width <= x < route.x + route.width + route.native_right_width):
+                return route
+        return None
 
     def _near_agent_route(self, event: SgrMouseEvent) -> bool:
         """Recognize the one-cell tmux border around known agent panes."""
         x, y = event.x - 1, event.y - 1
         return any(
             (
-                snapshot.x - 1 <= x <= snapshot.x + snapshot.width
+                snapshot.x - 1 <= x <= snapshot.x + snapshot.width + snapshot.native_right_width
                 and snapshot.y - 1 <= y <= snapshot.y + snapshot.height
             )
             for snapshot in self.visible_routes
@@ -991,6 +997,14 @@ class LocalHistoryView:
         if route is None or route.pane_id is None:
             return None
         semantic_open = route.pane_id == focused_pane_id
+        if event.x > route.x + route.width:
+            # The native panel is live even when the conversation is frozen.
+            # Give selection a separate clip rectangle, excluding the divider.
+            native = route.native_panel()
+            if native is None or event.x <= native.x:
+                return None
+            return SelectionSource(native, live_rows[route.y:route.y + route.height],
+                                   native.x, semantic_open)
         viewport = self.viewports.get(route.pane_id)
         if viewport is not None:
             return SelectionSource(
@@ -1014,6 +1028,7 @@ class LocalHistoryView:
             and left.x == right.x
             and left.y == right.y
             and left.width == right.width
+            and left.native_right_width == right.native_right_width
             and left.height == right.height
         )
 
@@ -1287,6 +1302,8 @@ class LocalHistoryView:
             if self._near_agent_route(event):
                 return HistoryAction()
             return HistoryAction(forwarded_input=event.raw)
+        if event.x > route.x + route.width:
+            return HistoryAction(forwarded_input=event.raw if route.mouse_forwardable else b"")
         return self._scroll_route(
             route,
             event,
@@ -1306,7 +1323,7 @@ class LocalHistoryView:
         """Page locally when the keyboard cursor is inside a known agent pane."""
         direction = page_key_direction(data)
         route = self._route_at_position(x, y)
-        if direction == 0 or route is None:
+        if direction == 0 or route is None or x >= route.x + route.width:
             return HistoryAction(forwarded_input=data)
         # A terminal can disable mouse reporting without disabling Page keys.
         if (not route.mouse_forwardable and not route.transcript_backed

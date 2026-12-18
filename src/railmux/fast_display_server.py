@@ -35,7 +35,7 @@ import threading
 import time
 from bisect import bisect_left
 from collections import OrderedDict, deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 from typing import Callable, Sequence
@@ -2547,6 +2547,43 @@ def _sanitize_devin_scrollback(
     return tuple(result)
 
 
+def _codex_main_columns(
+    rows: Sequence[bytes], width: int,
+) -> tuple[int, tuple[bytes, ...]] | None:
+    """Crop a verified Codex split at its continuous vertical divider."""
+    if not rows or width < 100:
+        return None
+    candidates: set[int] | None = None
+    offsets = []
+    for row in rows:
+        styled = row.decode("utf-8", errors="replace")
+        column = 0
+        positions = {}
+        for match in _OVERLAP_ROW_TOKEN_RE.finditer(styled):
+            token = match[0]
+            if token.startswith("\x1b"):
+                continue
+            if token == "│" and 63 <= column <= width - 37:
+                positions[column] = match.start()
+            column += sum(map(_display_width, token))
+        candidates = set(positions) if candidates is None else candidates.intersection(positions)
+        if not candidates:
+            return None
+        offsets.append((styled, positions))
+    if not candidates or len(candidates) != 1:
+        return None
+    divider = candidates.pop()
+    # A left Command Center can select a different thread. A pane's original
+    # transcript is not sufficient authority for that multi-column layout.
+    header = _OVERLAP_STYLE_RE.sub(b"", rows[0]).decode("utf-8", errors="replace")
+    if header.lstrip().startswith("Command Center") or not header.rstrip().endswith("›"):
+        return None
+    return divider, tuple(
+        text[:positions[divider]].encode() + _LINK_END + b"\033[0m"
+        for text, positions in offsets
+    )
+
+
 def _capture_pane_history(
     pyte: object,
     pane: _PaneGeometry,
@@ -2649,14 +2686,17 @@ def _capture_pane_history(
     # ``None`` is retained only for old/test geometry that predates the
     # provider field; every validated live marker carries an explicit value.
     transcript_provider = pane.transcript_provider or "claude"
-    # A single transcript cannot represent two independently scrollable
-    # chats. Keep the raw live route until Codex closes its side-chat UI.
+    # Only the main conversation has a verified transcript locator.
     side_chat = (
         (pane.codex_pane or transcript_provider == "codex")
         and alternate_on
         and captured_history_size == 0
         and codex_side_chat_visible(current_raw, pane.width)
     )
+    split = None
+    if (side_chat and pane.codex_history_policy == "local"
+            and transcript_provider == "codex" and len(current_raw) == pane.height):
+        split = _codex_main_columns(current_raw, pane.width)
     cursor_transcript = False
     if (pane.cursor_pane and transcript_provider == "cursor"
             and pane.transcript_source and alternate_on and captured_history_size == 0):
@@ -2669,7 +2709,7 @@ def _capture_pane_history(
                 cursor_transcript = source is not None and writer_ids == {source.session_id}
     if (
         pane.transcript_backed
-        and not side_chat
+        and (not side_chat or split is not None)
         and pane.transcript_source
         and (
             (
@@ -2698,13 +2738,18 @@ def _capture_pane_history(
         transcript_entry = _transcript_rows(
             pyte,
             pane.transcript_source,
-            pane.width,
+            split[0] if split else pane.width,
             allow_stale=allow_stale_transcript,
         )
     source_lines: Sequence[bytes]
     transcript_used = transcript_entry is not None and bool(transcript_entry.rows)
+    native_right_width = 0
     if transcript_used:
         assert transcript_entry is not None
+        if split is not None:
+            main_width, current_raw = split
+            native_right_width = pane.width - main_width
+            pane = replace(pane, width=main_width)
         codex_alternate = transcript_provider == "codex" and alternate_on and captured_history_size == 0
         codex_wrapping = (
             codex_alternate and pane.codex_history_policy == "local" and not pane.canonical_history
@@ -2782,7 +2827,7 @@ def _capture_pane_history(
         timeline_end = max(timeline_end, len(lines))
         timeline_start = timeline_end - len(lines)
     prompt_context = None
-    if not side_chat and pane.codex_history_policy == "local" and (
+    if (not side_chat or native_right_width) and pane.codex_history_policy == "local" and (
         pane.codex_pane or transcript_provider == "codex"
     ):
         history = transcript_lines if transcript_used else rendered_raw[:-pane.height]
@@ -2821,6 +2866,7 @@ def _capture_pane_history(
         timeline_start=timeline_start,
         timeline_end=timeline_end,
         codex_prompt_context=prompt_context,
+        native_right_width=native_right_width,
     )
 
 

@@ -240,6 +240,19 @@ def test_v10_unified_decoder_round_trips_history_capabilities():
     ]
 
 
+def test_native_panel_geometry_requires_bounded_codex_history():
+    snapshot = HistorySnapshot(
+        1, "%8", 8, 0, 69, 1, (b"row",), transcript_backed=True,
+        transcript_available=True, codex_prompt_context="", native_right_width=37,
+    )
+    for invalid in (replace(snapshot, native_right_width=1),
+                    replace(snapshot, native_right_width=999),
+                    replace(snapshot, codex_prompt_context=None),
+                    replace(snapshot, transcript_backed=False)):
+        with pytest.raises(ValueError, match="native sidebar width"):
+            encode_history_snapshot(invalid)
+
+
 def test_v10_history_snapshot_round_trips_the_maximum_line_count():
     snapshot = HistorySnapshot(
         request_id=8,

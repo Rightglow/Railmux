@@ -1653,7 +1653,9 @@ class LocalTextSelection:
             and candidate.y == route.y
             and candidate.width == route.width
             and candidate.height == route.height
-            for candidate in routes
+            for pane in routes
+            for candidate in (pane, pane.native_panel())
+            if candidate is not None
         ):
             return False
         return self.cancel()
