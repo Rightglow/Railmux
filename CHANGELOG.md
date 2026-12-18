@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.4.dev12] - 2026-12-18
+
+### Fixed
+
+- Refresh scroll targets when the Railmux sidebar opens or closes so Local
+  history does not cover a resized Codex conversation or its right panel.
+  Let Codex handle scrolling while its Command Center is open.
+- Keep the latest Codex prompt and recorded reply together when the live
+  answer has advanced beyond the saved transcript.
+
 ## [0.5.4.dev11] - 2026-12-18
 
 ### Fixed

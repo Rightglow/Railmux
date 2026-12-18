@@ -337,6 +337,10 @@ class ScreenModel:
         self.sequence = update.sequence
         self.width = update.width
         self.height = update.height
+        if self.history is not None:
+            repaint = self.history.reconcile_layout(self.rows)
+            if repaint and not clear:
+                changed = tuple(sorted(set(changed) | repaint))
         aligned = align_codex_dividers(
             self.rows, self.history.visible_routes if self.history else (), self.width,
         )

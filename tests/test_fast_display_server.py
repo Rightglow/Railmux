@@ -1054,6 +1054,11 @@ def test_history_worker_topology_cache_reuses_one_gesture_snapshot(monkeypatch):
     def list_panes(*_args, **_kwargs):
         nonlocal calls
         calls += 1
+        if calls > 1:
+            return (
+                "$4 @1 1 0 %1 101 0 0 30 20 0 0 0     9001 %1 \n"
+                "$4 @1 1 1 %8 108 0 1 80 19 0 0 1     9001 %1 \n"
+            )
         return (
             "$4 @1 0 1 %1 101 0 0 30 20 0 0 0     9001 %1 \n"
             "$4 @1 0 0 %8 108 31 0 49 20 0 0 1     9001 %1 \n"
@@ -1074,6 +1079,13 @@ def test_history_worker_topology_cache_reuses_one_gesture_snapshot(monkeypatch):
 
     assert second == first
     assert calls == 1
+    # An authoritative layout refresh must end the previous gesture, even
+    # if the next wheel request arrives within the cache TTL.
+    fresh = fast_display_server._list_agent_panes("$4", claude_history_policy="ask")
+    deep = fast_display_server._list_agent_panes("$4", claude_history_policy="ask", use_cache=True)
+    assert deep == fresh and deep != first
+    assert (deep[0].x, deep[0].y, deep[0].width) == (0, 1, 80)
+    assert calls == 3
     fast_display_server._PANE_GEOMETRY_CACHE.clear()
 
 
@@ -2614,6 +2626,57 @@ def test_server_live_codex_history_follows_codex_history_policy(
     assert transcript_rows.called is managed
 
 
+@pytest.mark.parametrize("layout", ["left", "both", "narrow", "compact"])
+def test_codex_command_center_delegates_every_column_until_closed(monkeypatch, layout):
+    from railmux.fast_display_history import LocalHistoryView
+    from railmux.fast_display_input import SgrMouseEvent
+    from railmux.fast_display_protocol import HistoryBatch, decode_history_prefetch
+
+    server = fast_display_server
+    terminal = server._extended_pyte(__import__("pyte"))
+    width = {"narrow": 66, "compact": 44}.get(layout, 159)
+    pane = server._PaneGeometry(
+        "%8", 0, 0, width, 5, mouse_forwardable=True, alternate_on=True,
+        transcript_source="marker", transcript_provider="codex",
+        transcript_backed=True, codex_history_policy="local",
+    )
+    transcript = MagicMock(return_value=server._TranscriptCacheEntry(
+        (1, 2, 3, 4), (b"earlier",) * 60, False,
+    ))
+    monkeypatch.setattr(server, "_transcript_rows", transcript)
+    view = LocalHistoryView()
+
+    def capture(rows):
+        monkeypatch.setattr(subprocess, "check_output", lambda *a, **kw: "\n".join(rows).encode())
+        frame = InputFrameDecoder().feed(view.begin_prefetch(time.monotonic(), force=True))[0]
+        rid, depth = decode_history_prefetch(frame.data)
+        snap = server._capture_pane_history(terminal, pane, rid, depth)
+        view.accept_prefetch(HistoryBatch(rid, (snap,)))
+        return snap
+
+    blank = capture([" " * width] * 5)
+    assert not blank.transcript_backed and blank.codex_prompt_context is None
+    ordinary = ["  Command Center  is mentioned here", "body", "answer", "", "› "]
+    assert capture(ordinary).transcript_backed
+    assert view.wheel(SgrMouseEvent(b"up", 64, 8, 2, True)).render_history
+    title = "  Agent command center  Group: Project" if layout == "narrow" else "  Command Center  by Project"
+    rows = [title, "   All 1   Needs you 0", "  " + "─" * 32, "  Tasks", "  esc back"]
+    if layout in ("left", "both"):
+        rows = [row.ljust(36) + "│ main" for row in rows]
+    if layout == "both":
+        rows = [row.ljust(118) + "│" for row in rows]
+        rows[0] += " side ×".ljust(34) + "+  ›"
+    native = capture(rows)
+    assert not native.transcript_backed and native.codex_prompt_context is None
+    assert not view.active
+    for x in (5, width // 2, width - 2):
+        assert view.wheel(SgrMouseEvent(b"up", 64, x, 2, True)).forwarded_input == b"up"
+    assert view.page(b"\x1b[5~", 4, 2).forwarded_input == b"\x1b[5~"
+    transcript.assert_called_once()
+    assert capture(ordinary).transcript_backed
+    assert view.wheel(SgrMouseEvent(b"up", 64, 8, 2, True)).render_history
+
+
 @pytest.mark.parametrize("layout", ["split", "full", "keyboard"])
 def test_codex_btw_temporarily_delegates_local_history(monkeypatch, layout):
     from railmux.fast_display_history import LocalHistoryView
@@ -2990,7 +3053,7 @@ def test_codex_history_keeps_the_preceding_prompt_when_hot_capture_starts_mid_an
         transcript_source=locator, transcript_backed=True,
         transcript_provider="codex", codex_history_policy="local",
     )
-    monkeypatch.setattr(subprocess, "check_output", lambda *_a, **_kw: b"\n" * 6)
+    monkeypatch.setattr(subprocess, "check_output", lambda *_a, **_kw: b"live\n" + b"\n" * 5)
     pyte = server._extended_pyte(__import__("pyte"))
     hot = server._capture_pane_history(pyte, pane, 1, 300)
     assert hot is not None and hot.more_available
@@ -3233,6 +3296,40 @@ def test_codex_local_history_strips_wrapped_pinned_prompt_without_dropping_real_
         else:
             start = visible.index(answer[-6])
             assert visible[start:start + 6] == answer[-6:]
+
+
+@pytest.mark.parametrize("collapsed", [False, True])
+def test_streaming_prompt_alone_cannot_cut_away_the_latest_reply(monkeypatch, collapsed):
+    from railmux.fast_display_history import LocalHistoryView
+    from railmux.fast_display_input import SgrMouseEvent
+
+    server = fast_display_server
+    prompt = "› Compare the two rendering modes and explain the tradeoffs in detail."
+    previous = ["› Earlier question", "", "• Earlier reply", ""]
+    recorded = [f"  Recorded result number {i}." for i in range(22)]
+    transcript = previous + [prompt, "", "• Latest results", *recorded]
+    entry = server._TranscriptCacheEntry(
+        (1, 2, 3, 4), tuple(row.encode() for row in transcript), False,
+    )
+    monkeypatch.setattr(server, "_transcript_rows", lambda *a, **kw: entry)
+    screen = [prompt, "  Continuing with a detail that is still streaming.",
+              "  Another new line.", "", "• Working", "", "› ", ""]
+    if collapsed:
+        screen.insert(0, " " * 105 + "‹")
+    monkeypatch.setattr(subprocess, "check_output", lambda *a, **kw: "\n".join(screen).encode())
+    pane = server._PaneGeometry(
+        "%8", 0, 0, 108, len(screen), mouse_forwardable=True, alternate_on=True,
+        transcript_source="marker", transcript_provider="codex",
+        transcript_backed=True, codex_history_policy="local",
+    )
+    snap = server._capture_pane_history(server._extended_pyte(__import__("pyte")), pane, 1, 100)
+    view = LocalHistoryView()
+    view.visible_routes = (snap,)
+    assert view.wheel(SgrMouseEvent(b"up", 64, 8, 2, True)).render_history
+    rows = [server._OVERLAP_STYLE_RE.sub(b"", row).decode().rstrip()
+            for row in view.overlays()[0][1]]
+    assert rows[0] == prompt and rows.count(prompt) == 1
+    assert recorded[-1] in rows
 
 
 def test_codex_pinned_prompt_matches_rejects_short_literal_ellipsis_prefix():

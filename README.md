@@ -715,7 +715,9 @@ on their next history refresh.
   The main history still includes turns from before you opened `/btw`.
   Drag inside either column to copy. A full-width side panel or an uncertain
   split stays native. Resizing or closing a split returns the pane to live
-  output as the history layout refreshes.
+  output as the history layout refreshes. The same applies when you toggle
+  the Railmux sidebar with F9 or «/». Scroll again after the panes redraw.
+  While Codex’s own Command Center is open, Codex handles all columns.
 - **Devin** defaults to `local` in `railmux ssh`, using Devin's styled tmux
   scrollback. Select `native` to send scroll input through tmux to Devin's
   terminal. Direct POSIX and WSL attaches use tmux and provider scrolling.

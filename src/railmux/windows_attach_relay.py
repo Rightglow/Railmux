@@ -570,6 +570,8 @@ class _SemanticTerminalRenderer:
         )
         if screen is None:
             raise WindowsAttachRelayError("local terminal screen lost its update base")
+        if self.model.history is not None and self._history_overlays:
+            self.set_history_overlays(self.model.history.overlays())
         if self._overlay_only_dirty:
             for snapshot, _lines in self._history_overlays:
                 self._selection_dirty_rows.update(

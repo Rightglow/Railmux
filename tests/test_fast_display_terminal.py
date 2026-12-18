@@ -235,6 +235,66 @@ def test_screen_model_applies_patch_and_rejects_gap_or_wrong_geometry():
     assert model.apply(keyframe, os.terminal_size((5, 2))) is None
 
 
+@pytest.mark.parametrize("before,after", [("«", "»"), ("»", "«")])
+def test_sidebar_redraw_invalidates_even_a_prefetch_after_input(before, after):
+    model = ScreenModel()
+    history = LocalHistoryView()
+    model.history = history
+    size = os.terminal_size((163, 6))
+    model.apply(_keyframe(width=163, height=6), size)
+
+    def redraw(sequence, glyph):
+        bar = f" \x1b[32m{glyph}\x1b[0m · Mode".encode()
+        return model.apply(ScreenUpdate(
+            UpdateKind.PATCH, sequence, 163, 6, 0, 0, True, ((5, bar),),
+        ), size)
+
+    redraw(2, before)
+    history.invalidate_routes()
+    # Simulate an early batch that still saw the pre-toggle geometry.
+    route = HistorySnapshot(
+        1, "%8", 4, 0, 105, 5, (b"history",) * 30, native_right_width=54,
+        mouse_forwardable=True, transcript_backed=True, codex_prompt_context="",
+    )
+    history.visible_routes = (route,)
+    event = SgrMouseEvent(b"up", 64, 12, 3, True)
+    assert history.wheel(event).render_history
+    changed = redraw(3, after)
+    assert changed.changed_rows == tuple(range(6))
+    assert not history.overlays() and not history.visible_routes
+    assert history.wheel(event).refresh_routes
+    assert history.side_chat_layout_changed(changed.rows)
+    assert not history.side_chat_layout_changed(redraw(4, after).rows)
+
+
+def test_codex_layout_change_clears_frozen_rows_before_remote_batch():
+    model = ScreenModel()
+    history = LocalHistoryView()
+    model.history = history
+    size = os.terminal_size((163, 5))
+    base = _keyframe(width=163, height=5)
+    route = HistorySnapshot(
+        1, "%8", 4, 0, 159, 5, (b"history",) * 30,
+        mouse_forwardable=True, transcript_backed=True, codex_prompt_context="",
+    )
+    history.visible_routes = (route,)
+    model.apply(base, size)
+    event = SgrMouseEvent(b"up", 64, 12, 3, True)
+    assert history.wheel(event).render_history
+    header = "左侧  Command Center  by Project".ljust(38) + "│ main"
+    rule = "左侧  " + "─" * 32
+    frame = ScreenUpdate(UpdateKind.PATCH, 2, 163, 5, 0, 0, True,
+                         ((0, header.encode()), (2, rule.encode())))
+    changed = model.apply(frame, size)
+    assert changed.changed_rows == tuple(range(5))
+    assert not history.overlays()
+    assert history.side_chat_layout_changed(changed.rows)
+    assert not history.side_chat_layout_changed(changed.rows)
+    assert history.wheel(event).refresh_routes
+    assert not history.overlays()
+    assert history.side_chat_layout_changed(tuple(row for _, row in base.rows))
+
+
 def test_streaming_split_corrects_one_cell_drift_and_restores_raw_rows_on_close():
     model = ScreenModel()
     history = LocalHistoryView()

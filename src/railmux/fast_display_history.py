@@ -336,6 +336,30 @@ def align_codex_dividers(
     return aligned
 
 
+_COMMAND_CENTER = re.compile(r"(?:Command Center  |Agent command center  Group:)")
+
+
+def codex_command_center_visible(rows: Sequence[bytes], x: int = 0) -> bool:
+    """Recognize docked and narrow Codex thread pickers at a pane origin."""
+    if len(rows) < 3 or b"enter" not in rows[0]:
+        return False
+    header = _history_text(rows[0])
+    if not any(
+        sum(map(_display_width, header[:match.start()])) == x + 2
+        and header[:match.start()].endswith("  ")
+        for match in _COMMAND_CENTER.finditer(header)
+    ):
+        return False
+    rule = _history_text(rows[2])
+    if any(
+        sum(map(_display_width, rule[:match.start()])) == x + 2
+        for match in re.finditer("─{10,}", rule)
+    ):
+        return True
+    dividers = codex_dividers(rows[0]).keys() & codex_dividers(rows[1]).keys()
+    return any(x < col < x + 56 for col in dividers & codex_dividers(rows[2]).keys())
+
+
 def codex_side_chat_visible(rows: Sequence[bytes], width: int) -> bool:
     """Recognize Codex's side-chat tab controls, independent of tab titles."""
     if not rows:
@@ -498,6 +522,9 @@ class LocalHistoryView:
         self.prefetch_started = 0.0
         self.visible_routes: tuple[HistorySnapshot, ...] = ()
         self._side_chat_headers: tuple[tuple[int, int], ...] = ()
+        self._layout_pending: set[str] = set()
+        self._sidebar_hidden: bool | None = None
+        self._sidebar_changed = False
         self._routes_ready = False
         self.switch_deadline: float | None = None
         self._switch_origin: frozenset[tuple[str, int]] = frozenset()
@@ -538,17 +565,72 @@ class LocalHistoryView:
             self._next_request_id = 1
         return request_id
 
+    def reconcile_layout(self, rows: Sequence[bytes]) -> set[int]:
+        """Retire a stale overlay before painting the first changed frame.
+
+        The live screen can arrive before the independent history capture.
+        Only a fresh routing batch may enable Local again.
+        """
+        # F9 and the clickable status control both travel via the controller.
+        # A prefetch issued at input time can still describe the old sidebar.
+        for raw in rows[-1:] + rows[:1]:
+            if b"\xc2\xab" not in raw and b"\xc2\xbb" not in raw:
+                continue
+            bar = _history_text(raw)
+            if not bar.startswith((" « · ", " » · ")):
+                continue
+            hidden = bar[1] == "»"
+            old, self._sidebar_hidden = self._sidebar_hidden, hidden
+            if old is not None and hidden != old and self.switch_deadline is None:
+                self._sidebar_changed = True
+                return set(range(len(rows))) if self.invalidate_routes() else set()
+            break
+        repaint: set[int] = set()
+        for route in self.visible_routes:
+            pane_id = route.pane_id
+            if (not pane_id or route.codex_prompt_context is None
+                    or pane_id in self._layout_pending or route.y >= len(rows)):
+                continue
+            raw = rows[route.y]
+            if (not route.native_right_width and b"Command Center" not in raw
+                    and b"command center" not in raw and b"+" not in raw):
+                continue
+            header = _history_text(raw)
+            end = route.x + route.width + route.native_right_width
+            center = codex_command_center_visible(rows[route.y:route.y + 3], route.x)
+            tabs = any(
+                end - 3 <= sum(map(_display_width, header[:match.end()])) <= end
+                for match in _CODEX_SIDE_CONTROLS.finditer(header)
+            )
+            if not center and tabs == bool(route.native_right_width) and (
+                not tabs or route.x + route.width in codex_dividers(raw)
+            ):
+                continue
+            self._layout_pending.add(pane_id)
+            if self.cancel_pane(pane_id):
+                repaint.update(range(route.y, min(len(rows), route.y + route.height)))
+        return repaint
+
     def side_chat_layout_changed(self, rows: Sequence[bytes]) -> bool:
         """Expedite capture on tab-strip transitions, never on streamed text.
 
         Display rows can span several panes. This hint only schedules work.
         The helper validates the actual layout against an isolated pane.
         """
+        if self._sidebar_changed:
+            self._sidebar_changed = False
+            return True
         if not self.visible_routes:
             return False
         positions = []
         for y in sorted({route.y for route in self.visible_routes}):
-            if not 0 <= y < len(rows) or b"+" not in rows[y] or "×".encode() not in rows[y]:
+            if not 0 <= y < len(rows):
+                continue
+            if b"Command Center" in rows[y] or b"command center" in rows[y]:
+                header = _history_text(rows[y])
+                for match in _COMMAND_CENTER.finditer(header):
+                    positions.append((y, -2 - sum(map(_display_width, header[:match.start()]))))
+            if b"+" not in rows[y] or "×".encode() not in rows[y]:
                 continue
             header = _history_text(rows[y])
             for match in _CODEX_SIDE_CONTROLS.finditer(header):
@@ -600,6 +682,7 @@ class LocalHistoryView:
             self._end_switch()
         # Replacement is atomic: hidden/removed panes immediately stop being
         # pointer targets, while their bounded text may remain reusable.
+        self._layout_pending.clear()
         self.visible_routes = batch.snapshots
         self._routes_ready = True
         for snapshot in batch.snapshots:
@@ -960,6 +1043,7 @@ class LocalHistoryView:
         if self.route_epoch == 0:
             self.route_epoch = 1
         self.visible_routes = ()
+        self._layout_pending.clear()
         self._routes_ready = False
         self.prefetch_pending_id = None
         self.prefetch_pending_epoch = None
@@ -1384,6 +1468,8 @@ class LocalHistoryView:
             if self._near_agent_route(event):
                 return HistoryAction()
             return HistoryAction(forwarded_input=event.raw)
+        if route.pane_id in self._layout_pending:
+            return HistoryAction(refresh_routes=True)
         if event.x > route.x + route.width:
             return HistoryAction(forwarded_input=event.raw if route.mouse_forwardable else b"")
         return self._scroll_route(
@@ -1405,12 +1491,14 @@ class LocalHistoryView:
         """Page locally when the keyboard cursor is inside a known agent pane."""
         direction = page_key_direction(data)
         route = self._route_at_position(x, y)
-        if direction == 0 or route is None or x >= route.x + route.width:
+        if (direction == 0 or route is None or x >= route.x + route.width
+                or route.pane_id in self._layout_pending):
             return HistoryAction(forwarded_input=data)
         # A terminal can disable mouse reporting without disabling Page keys.
         if (not route.mouse_forwardable and not route.transcript_backed
                 and len(route.lines) == route.height
-                and codex_side_chat_visible(route.lines, route.width)):
+                and (codex_command_center_visible(route.lines)
+                     or codex_side_chat_visible(route.lines, route.width))):
             return HistoryAction(forwarded_input=data)
         event = SgrMouseEvent(
             data,

@@ -700,11 +700,20 @@ If a main-column write erases a displaced divider, restore it in a blank cell
 or before a displaced side prompt with room to spare. Reject ambiguous
 dividers and corrections that would trim main content. Only the main column
 is spliced with transcript history at its own width. Full-width readers,
-draft confirmations, ambiguous splits and layouts with a visible Command
-Center alongside the right panel keep native scrolling. A missing transcript
+draft confirmations, ambiguous splits, blank alternate screens during resize
+and any visible Codex Command Center keep native scrolling. Command Center
+can select another thread independently of the pane’s transcript marker.
+A changed sidebar arrow invalidates even a routing batch captured between
+the toggle input and the controller redraw. A new routing capture retires
+cached gesture geometry before a deep history read. Clients drop stale
+overlays on a changed split or Command Center header before painting.
+A missing transcript
 also leaves the capture intact. A collapsed panel can leave a right-aligned
 reopen control above the pinned prompt. Local history omits both rows only
 when the prompt and the conversation body pass the usual overlap checks.
+During streaming, a complete one-line latest prompt immediately followed
+by indented continuation text can be the only matching anchor. Preserve
+the recorded reply if the body has no alignment within that turn.
 
 Protocol v20 adds the native right width (including the divider) to both
 history messages. The original pane ID and input generation still identify

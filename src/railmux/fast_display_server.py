@@ -95,6 +95,7 @@ from railmux.fast_display_history import (
     HistoryCaptureJob,
     HistoryCaptureWorker,
     _codex_prompt,
+    codex_command_center_visible,
     codex_divider_offset,
     codex_dividers,
     codex_prompt_before,
@@ -866,7 +867,11 @@ def _list_agent_panes(
     cache_key = (session_id, claude_history_policy, codex_history_policy,
                  devin_history_policy, cursor_history_policy)
     now = time.monotonic()
-    cached = _PANE_GEOMETRY_CACHE.get(cache_key) if use_cache else None
+    # A routing batch bypasses the gesture cache. Retire the old rectangle
+    # before a subsequent deep request can reuse it after an F9 zoom.
+    if not use_cache:
+        _PANE_GEOMETRY_CACHE.pop(cache_key, None)
+    cached = _PANE_GEOMETRY_CACHE.get(cache_key)
     if cached is not None and now - cached[0] <= _PANE_GEOMETRY_CACHE_TTL:
         _PANE_GEOMETRY_CACHE.move_to_end(cache_key)
         return cached[1]
@@ -2285,6 +2290,30 @@ def _codex_seam_without_pinned_prompt(
     )
     body_start = body_seam.transcript_rows
     unaligned = body_start == len(transcript) and not body_seam.screen_rows
+    if codex_wrapping and (unaligned or kept == len(transcript)):
+        # While a reply streams, its visible tail may not be persisted yet.
+        # The complete pinned prompt can then win as the only anchor, cutting
+        # away the recorded reply and exposing the previous turn's header.
+        # A real one-line input has a gap before the reply. Require an
+        # immediate continuation and a complete, latest single-row prompt.
+        following = _OVERLAP_STYLE_RE.sub(b"", screen[1])
+        if following.startswith(b"  ") and following.strip() and not first.endswith("…"):
+            for index in range(len(transcript) - 1, -1, -1):
+                prompt = _codex_prompt(transcript, index)
+                if prompt is None:
+                    continue
+                end, label = prompt
+                if (
+                    end == index + 1 and first == "› " + label
+                    and (unaligned or body_start <= index)
+                    and (kept == len(transcript) or (
+                        kept <= index and not any(map(_overlap_text, transcript[kept:index]))
+                    ))
+                    and any(map(_overlap_text, transcript[end:]))
+                ):
+                    # A body match in a previous turn cannot anchor this reply.
+                    return _TranscriptSeam(len(transcript))
+                break
     if unaligned and (not codex_wrapping or kept != body_start):
         return None
     # A mid-row seam can cover the start of the first projected body row.
@@ -2562,10 +2591,8 @@ def _codex_main_columns(
     if len(candidates) != 1:
         return None
     divider = candidates[0]
-    # A left Command Center can select a different thread. A pane's original
-    # transcript is not sufficient authority for that multi-column layout.
     header = _OVERLAP_STYLE_RE.sub(b"", rows[0]).decode("utf-8", errors="replace")
-    if header.lstrip().startswith("Command Center") or not header.rstrip().endswith("›"):
+    if not header.rstrip().endswith("›"):
         return None
     cropped = []
     for row, line in zip(rows, positions):
@@ -2679,11 +2706,17 @@ def _capture_pane_history(
     # ``None`` is retained only for old/test geometry that predates the
     # provider field; every validated live marker carries an explicit value.
     transcript_provider = pane.transcript_provider or "claude"
-    # Only the main conversation has a verified transcript locator.
+    # Command Center can select another thread while the pane still
+    # advertises its original transcript. Delegate all columns to Codex.
+    codex_screen = (pane.codex_pane or transcript_provider == "codex") and alternate_on
+    # tmux may expose a blank alternate screen between zoom and repaint.
+    # The new pane width alone does not establish a full-width conversation.
+    native_layout = codex_screen and (
+        codex_command_center_visible(current_raw)
+        or not any(_OVERLAP_STYLE_RE.sub(b"", row).strip() for row in current_raw)
+    )
     side_chat = (
-        (pane.codex_pane or transcript_provider == "codex")
-        and alternate_on
-        and captured_history_size == 0
+        codex_screen and not native_layout and captured_history_size == 0
         and codex_side_chat_visible(current_raw, pane.width)
     )
     split = None
@@ -2702,6 +2735,7 @@ def _capture_pane_history(
                 cursor_transcript = source is not None and writer_ids == {source.session_id}
     if (
         pane.transcript_backed
+        and not native_layout
         and (not side_chat or split is not None)
         and pane.transcript_source
         and (
@@ -2785,7 +2819,9 @@ def _capture_pane_history(
         )
     else:
         devin_sanitized = False
-        if (
+        if native_layout:
+            source_lines = current_raw
+        elif (
             pane.devin_pane
             and not pane.native_history
             and len(rendered_raw) > pane.height
@@ -2830,9 +2866,9 @@ def _capture_pane_history(
         timeline_end = max(timeline_end, len(lines))
         timeline_start = timeline_end - len(lines)
     prompt_context = None
-    if (not side_chat or native_right_width) and pane.codex_history_policy == "local" and (
-        pane.codex_pane or transcript_provider == "codex"
-    ):
+    if (not native_layout and (not side_chat or native_right_width)
+            and pane.codex_history_policy == "local"
+            and (pane.codex_pane or transcript_provider == "codex")):
         history = transcript_lines if transcript_used else rendered_raw[:-pane.height]
         first = max(0, len(history) + len(current_raw) - len(lines))
         prompt_context = codex_prompt_before(history, first) if first else ""
