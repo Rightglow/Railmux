@@ -95,11 +95,13 @@ from railmux.fast_display_history import (
     HistoryCaptureJob,
     HistoryCaptureWorker,
     _codex_prompt,
+    codex_divider_offset,
+    codex_dividers,
     codex_prompt_before,
     codex_side_chat_visible,
     render_codex_prompt,
 )
-from railmux.fast_display_input import _display_width
+from railmux.fast_display_input import _display_units, _display_width
 from railmux.terminal_screen import (
     HyperlinkTrackingStream,
     Osc52ClipboardDecoder as _Osc52ClipboardDecoder,
@@ -1781,7 +1783,7 @@ def _wrap_transcript_rows(
                     row_bg = b""
             row.extend(encoded)
             continue
-        for char in token:
+        for char in _display_units(token):
             if char == "\n":
                 finish()
                 continue
@@ -1795,7 +1797,7 @@ def _wrap_transcript_rows(
                     row.extend(b" ")
                     column += 1
                 continue
-            cell_width = pyte.screens.wcwidth(char)
+            cell_width = pyte.screens.wcwidth(char) if len(char) == 1 else _display_width(char)
             if cell_width < 0:
                 continue
             if cell_width > 0 and column + cell_width > width:
@@ -2553,35 +2555,26 @@ def _codex_main_columns(
     """Crop a verified Codex split at its continuous vertical divider."""
     if not rows or width < 100:
         return None
-    candidates: set[int] | None = None
-    offsets = []
-    for row in rows:
-        styled = row.decode("utf-8", errors="replace")
-        column = 0
-        positions = {}
-        for match in _OVERLAP_ROW_TOKEN_RE.finditer(styled):
-            token = match[0]
-            if token.startswith("\x1b"):
-                continue
-            if token == "│" and 63 <= column <= width - 37:
-                positions[column] = match.start()
-            column += sum(map(_display_width, token))
-        candidates = set(positions) if candidates is None else candidates.intersection(positions)
-        if not candidates:
-            return None
-        offsets.append((styled, positions))
-    if not candidates or len(candidates) != 1:
+    # The tab strip and footer anchor the split. tmux can shift body
+    # rows one cell during incremental redraws involving wide characters.
+    positions = [codex_dividers(row) for row in rows]
+    candidates = [x for x in positions[0] if 63 <= x <= width - 37 and x in positions[-1]]
+    if len(candidates) != 1:
         return None
-    divider = candidates.pop()
+    divider = candidates[0]
     # A left Command Center can select a different thread. A pane's original
     # transcript is not sufficient authority for that multi-column layout.
     header = _OVERLAP_STYLE_RE.sub(b"", rows[0]).decode("utf-8", errors="replace")
     if header.lstrip().startswith("Command Center") or not header.rstrip().endswith("›"):
         return None
-    return divider, tuple(
-        text[:positions[divider]].encode() + _LINK_END + b"\033[0m"
-        for text, positions in offsets
-    )
+    cropped = []
+    for row, line in zip(rows, positions):
+        offset = codex_divider_offset(row, line, divider)
+        if offset is None:
+            return None
+        end = offset - int(divider + 1 in line)
+        cropped.append(row[:end] + _LINK_END + b"\033[0m")
+    return divider, tuple(cropped)
 
 
 def _capture_pane_history(
@@ -2756,12 +2749,22 @@ def _capture_pane_history(
         )
         seam = _transcript_screen_seam(transcript_entry.rows, current_raw, codex_wrapping=codex_wrapping)
         if codex_alternate and seam.screen_rows == 0:
+            # A collapsed Codex panel leaves a right-aligned reopen button
+            # above the pinned prompt. Only discard it with a verified pin.
+            candidate = current_raw
+            if codex_wrapping and current_raw:
+                header = _OVERLAP_STYLE_RE.sub(b"", current_raw[0]).rstrip()
+                if (
+                    header.lstrip(b" ") == "‹".encode()
+                    and pane.width - 3 <= header.count(b" ") < pane.width
+                ):
+                    candidate = current_raw[1:]
             body_seam = _codex_seam_without_pinned_prompt(
-                transcript_entry.rows, current_raw, seam.transcript_rows, pane.width,
+                transcript_entry.rows, candidate, seam.transcript_rows, pane.width,
                 codex_wrapping=codex_wrapping,
             )
             if body_seam is not None:
-                current_raw = current_raw[1:]
+                current_raw = candidate[1:]
                 seam = body_seam
         current_raw = current_raw[seam.screen_rows:]
         trimmed = len(transcript_entry.rows) - seam.transcript_rows

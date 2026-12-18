@@ -396,8 +396,11 @@ isolated tmux PTY must compare the reconstructed pane with tmux's own captured
 state whenever that advertised capability boundary changes.
 Wide glyphs consume their declared terminal width exactly once. The renderer
 skips a physical continuation cell only when it is empty or repeats the wide
-glyph's data. Different content from a partial repaint is preserved, and a
-legitimate adjacent CJK glyph remains distinct.
+glyph's data. During a partial repaint the pyte model can retain only half
+of a wide glyph. Serialize the orphan as a space to preserve the new cell
+and all subsequent columns. Nonspacing presentation selectors must not
+terminate the draw run. The tmux grid supplies its own padding, while
+transcript wrapping and selection measure emoji presentation as a unit.
 Faint intensity (`SGR 2`) survives parsing, styled-history capture, and row
 serialization independently of bold. `SGR 22` clears both intensities, and
 `SGR 0` restores the default style; palette and RGB operands do not change
@@ -684,12 +687,24 @@ alternate-screen, zero-scrollback view with a transcript projection; a pane
 with real tmux scrollback (for example `--no-alt-screen`) still uses raw
 capture.
 
+Codex marks an attached `/btw` rollout with `thread_source=tui_side_chat`.
+Retain its activity as hidden status. Its fork reference does not make it
+a continuation of the main conversation. Rebuild older cached indexes and
+recheck restored hidden history bindings against the active main thread.
+
 For a Codex right panel in Local mode the helper verifies the tab strip and
-one continuous divider at a supported display column. Only the main column
+anchors the divider at the header and footer. Intermediate rows may drift
+one cell during repaint. At the right edge of the terminal, use the verified
+split to align live text and selection while keeping the raw patch base intact.
+If a main-column write erases a displaced divider, restore it in a blank cell
+or before a displaced side prompt with room to spare. Reject ambiguous
+dividers and corrections that would trim main content. Only the main column
 is spliced with transcript history at its own width. Full-width readers,
 draft confirmations, ambiguous splits and layouts with a visible Command
 Center alongside the right panel keep native scrolling. A missing transcript
-also leaves the capture intact.
+also leaves the capture intact. A collapsed panel can leave a right-aligned
+reopen control above the pinned prompt. Local history omits both rows only
+when the prompt and the conversation body pass the usual overlap checks.
 
 Protocol v20 adds the native right width (including the divider) to both
 history messages. The original pane ID and input generation still identify

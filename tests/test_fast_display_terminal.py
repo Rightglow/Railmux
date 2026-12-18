@@ -235,6 +235,44 @@ def test_screen_model_applies_patch_and_rejects_gap_or_wrong_geometry():
     assert model.apply(keyframe, os.terminal_size((5, 2))) is None
 
 
+def test_streaming_split_corrects_one_cell_drift_and_restores_raw_rows_on_close():
+    model = ScreenModel()
+    history = LocalHistoryView()
+    model.history = history
+    history.visible_routes = (HistorySnapshot(
+        1, "%8", 4, 0, 69, 4, native_right_width=37,
+        transcript_backed=True, codex_prompt_context="",
+    ),)
+    size = os.terminal_size((110, 4))
+    header = (" " * 73 + "│ side ×" + " " * 23 + "+  ›").encode()
+    def row(spaces, right):
+        return ("字" + " " * spaces + "│" + right).encode()
+
+    frame = ScreenUpdate(UpdateKind.KEYFRAME, 1, 110, 4, 0, 0, True, (
+        (0, header), (1, row(70, "first")), (2, row(72, "second")), (3, row(71, "last")),
+    ))
+    assert model.apply(frame, size).rows[1:] == (
+        row(71, "first"), row(71, "second"), row(71, "last"),
+    )
+    update = ScreenUpdate(UpdateKind.PATCH, 2, 110, 4, 0, 0, True, ((1, row(70, "next")),))
+    screen = model.apply(update, size)
+    assert screen.changed_rows == (1,)
+    assert screen.rows[1] == row(71, "next")
+    # A subsequent full main-column write can erase the displaced bar.
+    partial = ("字" + " " * 72 + "new\033[0m").encode()
+    erased = model.apply(replace(update, sequence=3, rows=((1, partial), (2, b"\033[0m"))), size)
+    assert erased.rows[1] == row(71, "new\033[0m")
+    assert erased.rows[2].endswith((" " * 73 + "│").encode())
+    prompt = (" " * 73 + "› side\033[0m").encode()
+    text = (" " * 73 + "content\033[0m").encode()
+    during = model.apply(replace(update, sequence=4, rows=((1, prompt), (2, text))), size)
+    assert during.rows[1].endswith("│› side\033[0m".encode())
+    assert during.rows[2] == text
+    closed = model.apply(replace(update, sequence=5, rows=((0, b"ordinary"),)), size)
+    assert closed.changed_rows == (0, 1)
+    assert closed.rows[1:3] == (prompt, text)
+
+
 def test_terminal_surface_paints_only_changed_patch_rows_and_restores_mouse():
     decoder = ClientScreenUpdateDecoder()
     model = ScreenModel()

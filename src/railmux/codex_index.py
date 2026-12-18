@@ -40,7 +40,7 @@ _TERMINAL_POLL_MAX_S = 300
 
 
 FileSignature = tuple[int, int]  # (mtime_ns, size)
-_PERSISTENT_CACHE_SCHEMA = 3
+_PERSISTENT_CACHE_SCHEMA = 4
 _PERSISTENT_CACHE_MAX_BYTES = 16 * 1024 * 1024
 _PERSISTENT_CACHE_MAX_RECORDS = 100_000
 
@@ -85,9 +85,9 @@ SCAN_ERROR = _ScanError()
 
 @dataclass(frozen=True)
 class HiddenCodexStatus:
-    """Activity retained for a filtered subagent rollout.
+    """Activity retained for a filtered subagent or side chat.
 
-    Subagent rollouts must not appear as duplicate sidebar conversations, but
+    These rollouts must not appear as duplicate sidebar conversations, but
     their status is still needed to refine the visible parent session while
     the same Codex process has the rollout open.
     """
@@ -690,7 +690,7 @@ class CodexIndex:
         return self._with_override(members[0], members)
 
     def hidden_statuses(self) -> dict[str, str]:
-        """Newest status for each filtered subagent rollout UUID."""
+        """Newest status for each hidden rollout UUID."""
         newest: dict[str, HiddenCodexStatus] = {}
         for _, hidden in self._hidden_statuses.values():
             current = newest.get(hidden.session_id)
@@ -1074,8 +1074,10 @@ def _parse_codex_session(
     # dict ``source`` like ``{"subagent": {...}}`` (vs a plain string such
     # as ``"cli"``).  Blocklist, consistent with the codex_exec skip above.
     source = payload.get("source")
-    hidden_subagent = (
-        payload.get("thread_source") == "subagent"
+    # A /btw chat also has a forked_from_id, but is open alongside its
+    # parent. Its activity matters, never its transcript as a continuation.
+    hidden_rollout = (
+        payload.get("thread_source") in ("subagent", "tui_side_chat")
         or (isinstance(source, dict) and "subagent" in source)
     )
     session_id = payload.get("id")
@@ -1326,7 +1328,7 @@ def _parse_codex_session(
         codex_rollback_count=rollback_count,
         codex_terminal_poll_seconds=poll_seconds,
     )
-    if hidden_subagent:
+    if hidden_rollout:
         return HiddenCodexStatus(
             session_id=session_id,
             status=status,

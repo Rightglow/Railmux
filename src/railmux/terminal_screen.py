@@ -319,6 +319,10 @@ class _ExtendedScreenMixin:
         self.cursor.attrs = _hyperlink_char(self.cursor.attrs, hyperlink)
 
     def draw(self, data: str) -> None:
+        # pyte stops processing the entire draw run on a non-combining
+        # zero-width format character. tmux already supplies cell padding.
+        if not data.isascii():
+            data = re.sub(r"[\u200b-\u200f\u2060\ufe00-\ufe0f\ufeff]", "", data)
         super().draw(data)
         for character in reversed(data):
             if self._character_width(character) > 0:
@@ -562,6 +566,11 @@ def render_rows(screen: object) -> tuple[bytes, ...]:
                 continuation_cells = 0
                 continuation_data = ""
             char = row[column]
+            # A partial overwrite in pyte can leave either half of a wide
+            # glyph behind. Keep the new cell and the original column grid.
+            if not char.data:
+                rendered.append(b" ")
+                continue
             hyperlink = getattr(char, "hyperlink", None)
             if hyperlink != previous_hyperlink:
                 if previous_hyperlink is not None:
@@ -577,22 +586,25 @@ def render_rows(screen: object) -> tuple[bytes, ...]:
             if style != previous_style:
                 rendered.append(_style(char))
                 previous_style = style
-            if char.data:
-                safe_data = "".join(
-                    value
-                    if value >= " "
-                    and value != "\x7f"
-                    and not "\x80" <= value <= "\x9f"
-                    else "�"
-                    for value in char.data
-                )
-                rendered.append(safe_data.encode("utf-8", errors="replace"))
-                cell_width = max(
-                    (character_width(value) for value in char.data),
-                    default=1,
-                )
-                continuation_cells = max(0, cell_width - 1)
-                continuation_data = char.data
+            safe_data = "".join(
+                value
+                if value >= " "
+                and value != "\x7f"
+                and not "\x80" <= value <= "\x9f"
+                else "�"
+                for value in char.data
+            )
+            cell_width = max(
+                (character_width(value) for value in char.data),
+                default=1,
+            )
+            if (cell_width == 2 and isinstance(screen, _ExtendedScreenMixin)
+                    and (column + 1 >= screen.columns or row[column + 1].data)):
+                rendered.append(b" ")
+                continue
+            rendered.append(safe_data.encode("utf-8", errors="replace"))
+            continuation_cells = max(0, cell_width - 1)
+            continuation_data = char.data
         if previous_hyperlink is not None:
             rendered.append(b"\033]8;;\033\\")
         rendered.append(b"\033[0m")

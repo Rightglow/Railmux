@@ -712,6 +712,7 @@ on their next history refresh.
   Wrapped web links retain their full destination in the scrollback.
   When Codex opens a file, diff, or `/btw` chat on the right, scroll over the
   main conversation to read local history. Codex scrolls the right panel.
+  The main history still includes turns from before you opened `/btw`.
   Drag inside either column to copy. A full-width side panel or an uncertain
   split stays native. Resizing or closing a split returns the pane to live
   output as the history layout refreshes.

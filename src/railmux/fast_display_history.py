@@ -26,6 +26,7 @@ from railmux.setting_contracts import (
 from railmux.fast_display_input import (
     SgrMouseEvent,
     SelectionSource,
+    _display_units,
     _display_width,
     page_key_direction,
 )
@@ -246,6 +247,95 @@ def _history_text(row: bytes) -> str:
     return "".join(char for char in text if char.isprintable())
 
 
+_DIVIDER = "│".encode()
+_DIVIDER_OR_CONTROL = re.compile(_HISTORY_ROW_CONTROL_RE.pattern + b"|" + _DIVIDER)
+
+
+def codex_dividers(row: bytes) -> dict[int, int]:
+    """Map displayed tmux divider columns to byte offsets outside OSC/SGR."""
+    positions = {}
+    column = start = 0
+    for match in _DIVIDER_OR_CONTROL.finditer(row):
+        chunk = row[start:match.start()]
+        column += len(chunk) if chunk.isascii() else sum(
+            map(_display_width, chunk.decode("utf-8", "replace"))
+        )
+        if match[0] == _DIVIDER:
+            positions[column] = match.start()
+            column += 1
+        start = match.end()
+    return positions
+
+
+def codex_divider_offset(row: bytes, positions: dict[int, int], target: int) -> int | None:
+    """Never trim actual content to accommodate a shifted divider."""
+    matches = [(col, offset) for col, offset in positions.items() if abs(col - target) <= 1]
+    if len(matches) != 1:
+        return None
+    col, offset = matches[0]
+    if col > target and row[offset - 1:offset] != b" ":
+        return None
+    return offset
+
+
+def _restore_erased_divider(row: bytes, target: int, width: int) -> bytes | None:
+    """A main-column write can erase the divider displaced by a prior frame."""
+    start = column = 0
+    for control in _HISTORY_ROW_CONTROL_RE.finditer(row):
+        for char in row[start:control.start()].decode("utf-8", "replace"):
+            if column == target:
+                if char == " ":
+                    return row[:start] + _DIVIDER + row[start + 1:]
+                # A side prompt starts immediately after the separator. If it
+                # shifted with the old divider, preserve the prompt itself.
+                if char == "›" and sum(map(_display_width, _history_text(row))) < width:
+                    return row[:start] + _DIVIDER + row[start:]
+                return None
+            column += _display_width(char)
+            if column > target:
+                return None
+            start += len(char.encode())
+        start = control.end()
+    # Serialized screen rows end in SGR reset and omit trailing blanks.
+    if start == len(row) and column <= target:
+        return row + b" " * (target - column) + _DIVIDER
+    return None
+
+
+def align_codex_dividers(
+    rows: Sequence[bytes], routes: Sequence[HistorySnapshot], width: int,
+) -> dict[int, bytes]:
+    """Correct one-cell drift only at a verified, still-visible right panel."""
+    aligned = {}
+    for pane in routes:
+        divider = pane.x + pane.width
+        if (not pane.native_right_width or divider + pane.native_right_width != width
+                or pane.y + pane.height > len(rows)):
+            continue
+        header = rows[pane.y]
+        if (divider not in codex_dividers(header)
+                or divider not in codex_dividers(rows[pane.y + pane.height - 1])
+                or not _CODEX_SIDE_CONTROLS.search(_history_text(header).rstrip())):
+            continue
+        for index in range(pane.y + 1, pane.y + pane.height):
+            row = rows[index]
+            positions = codex_dividers(row)
+            if divider in positions:
+                continue
+            if divider - 1 not in positions and divider + 1 not in positions:
+                restored = _restore_erased_divider(row, divider, width)
+                if restored is not None:
+                    aligned[index] = restored
+                continue
+            offset = codex_divider_offset(row, positions, divider)
+            if offset is not None:
+                if divider - 1 in positions:
+                    aligned[index] = row[:offset] + b" " + row[offset:]
+                else:
+                    aligned[index] = row[:offset - 1] + row[offset:]
+    return aligned
+
+
 def codex_side_chat_visible(rows: Sequence[bytes], width: int) -> bool:
     """Recognize Codex's side-chat tab controls, independent of tab titles."""
     if not rows:
@@ -270,16 +360,8 @@ def codex_side_chat_visible(rows: Sequence[bytes], width: int) -> bool:
     if not width - 3 <= sum(map(_display_width, header)) <= width:
         return False
     if len(rows) > 1 and "│" in header:
-        def dividers(text: str) -> set[int]:
-            columns = set()
-            column = 0
-            for char in text:
-                if char == "│":
-                    columns.add(column)
-                column += _display_width(char)
-            return columns
-
-        if dividers(header) & dividers(_history_text(rows[1])):
+        body = codex_dividers(rows[1])
+        if any(x + delta in body for x in codex_dividers(rows[0]) for delta in (-1, 0, 1)):
             return True
     # A full-width file or diff has a reader footer instead of a composer.
     if not header.startswith((" ", "‹")):
@@ -325,7 +407,7 @@ def render_codex_prompt(label: str, width: int) -> bytes:
     text = "".join(char for char in label if char.isprintable())
     remaining = width - 3  # two cells for the marker and one for the right edge
     parts: list[str] = []
-    for char in text:
+    for char in _display_units(text):
         cells = _display_width(char)
         if cells > remaining:
             while remaining < 1 and parts:

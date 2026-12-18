@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.4.dev11] - 2026-12-18
+
+### Fixed
+
+- Prevent a pinned Codex prompt from appearing twice in Local history after
+  collapsing a right panel.
+- Keep the main Codex history and session identity when a newer `/btw`
+  chat is active. Keep the divider and selection aligned during streaming
+  output and scrolling with wide text.
+
 ## [0.5.4.dev10] - 2026-12-18
 
 ### Changed

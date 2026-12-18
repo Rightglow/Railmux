@@ -9,7 +9,7 @@ import os
 import re
 import time
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from urllib.parse import urlsplit
@@ -496,9 +496,22 @@ class SelectionAction:
     open_target: ClickTarget | None = None
 
 
+def _display_units(text: str) -> Sequence[str]:
+    """Keep emoji presentation selectors with their base across wraps."""
+    if "\ufe0f" not in text:
+        return text
+    return re.findall(r".\ufe0f|.", text, re.DOTALL)
+
+
 @lru_cache(maxsize=4096)
 def _display_width(character: str) -> int:
     """Return one terminal-cell width without adding a base dependency."""
+    if len(character) > 1:
+        try:
+            from wcwidth import wcswidth
+        except ImportError:
+            return 2
+        return max(0, wcswidth(character))
     try:
         import pyte
     except ImportError:
@@ -539,7 +552,7 @@ def _plain_display_row(
     def append_visible(data: bytes) -> None:
         nonlocal column
         plain = _SGR_STYLE_RE.sub(b"", data).decode("utf-8", errors="replace")
-        for character in plain:
+        for character in _display_units(plain):
             cell_width = _display_width(character)
             if cell_width == 0:
                 previous = column - 1

@@ -2365,6 +2365,32 @@ def test_server_renderer_preserves_real_content_over_a_continuation_cell():
     assert "你x" in rendered
 
 
+def test_streaming_partial_overwrite_preserves_divider_and_native_content():
+    terminal = fast_display_server._extended_pyte(pytest.importorskip("pyte"))
+    screen = terminal.Screen(32, 1)
+    stream = terminal.ByteStream(screen)
+    for frame, expected in (
+        ("中│中文", "中│中文"),
+        ("\rA", "A │中文"),
+        ("\r中\r\033[CZ", " Z│中文"),
+        ("\r⚠️ │更新", "⚠ │更新"),
+    ):
+        stream.feed(frame.encode())
+        assert fast_display_server._OVERLAP_STYLE_RE.sub(b"", render_rows(screen)[0]).decode() == expected
+
+
+def test_emoji_presentation_cannot_overwrite_native_column():
+    from railmux.fast_display_input import _plain_display_row
+    from wcwidth import wcswidth
+
+    terminal = fast_display_server._extended_pyte(pytest.importorskip("pyte"))
+    rows, _, _ = fast_display_server._wrap_transcript_rows(terminal, "abc⚠️xyz", 4)
+    plain = [fast_display_server._OVERLAP_STYLE_RE.sub(b"", row).decode() for row in rows]
+    assert plain == ["abc", "⚠️xy", "z"]
+    assert all(wcswidth(text) <= 4 for text in plain)
+    assert _plain_display_row(rows[1], 4)[0] == ("⚠️", None, "x", "y")
+
+
 def test_transcript_wrapper_does_not_duplicate_cjk_full_width_cells():
     pyte = pytest.importorskip("pyte")
     terminal = fast_display_server._extended_pyte(pyte)
@@ -2674,7 +2700,7 @@ def test_local_codex_split_routes_history_and_live_selection(monkeypatch, panel)
         rows = (
             row("› 中文", " " + panel.ljust(10) + " ×" + " " * (106 - width - 20) + "+  ›", 2),
             row("answer", "native text"),
-            row("", "more"),
+            row("", "more", 1 if panel == "Side chat" else 0),
             row("› ", ""),
             row("model", "esc close"),
         )
@@ -3071,7 +3097,7 @@ def test_codex_local_history_stitches_body_without_a_second_prompt(
 @pytest.mark.parametrize("case", [
     "cjk_ascii_wrap", "long_token_wrap", "single_anchor", "actual_repeat",
     "unaligned_tools", "unaligned_new_prompt", "unaligned_reversed_anchors",
-    "unaligned_cross_turn_anchors",
+    "unaligned_cross_turn_anchors", "collapsed_panel", "collapsed_repeat",
 ])
 def test_codex_local_history_strips_wrapped_pinned_prompt_without_dropping_real_turn(
     monkeypatch, tmp_path, case,
@@ -3104,7 +3130,8 @@ def test_codex_local_history_strips_wrapped_pinned_prompt_without_dropping_real_
     answer = [f"Distinct comparison measurement from run {i:03d}." for i in range(120)]
     newest = ["The final comparison uses the same input.", "Both runs report a stable result."]
     messages = [("UserMessage", user_message), ("AgentMessage", "\n".join(answer))]
-    if case == "actual_repeat":
+    repeated = case in ("actual_repeat", "collapsed_repeat")
+    if repeated:
         messages += [("UserMessage", user_message), ("AgentMessage", "\n".join(newest))]
         first_wrapped = (
             "› 请帮检查，确认所有表格demo的标题和内容可以在窄屏正常显示，"
@@ -3152,6 +3179,10 @@ def test_codex_local_history_strips_wrapped_pinned_prompt_without_dropping_real_
         body = [f"  {row}" for row in answer[-5:]]
         screen = "\n".join([pinned_row, *body, "", "› ", ""])
 
+    collapsed = case.startswith("collapsed_")
+    if collapsed:
+        screen = " " * (width - 3) + "\x1b[38;5;103m‹\x1b[39m\n" + screen
+
     path.write_text("".join(
         json.dumps({"type": "event_msg", "payload": {"type": "item_completed", "item": {
             "type": kind, "content": [{"type": "text", "text": message}],
@@ -3164,7 +3195,7 @@ def test_codex_local_history_strips_wrapped_pinned_prompt_without_dropping_real_
         subprocess, "check_output", lambda *_a, **_kw: screen.encode(),
     )
     pane = server._PaneGeometry(
-        "%8", 31, 0, width, 8, mouse_forwardable=True, alternate_on=True,
+        "%8", 31, 0, width, 9 if collapsed else 8, mouse_forwardable=True, alternate_on=True,
         transcript_source=locator, transcript_backed=True,
         transcript_provider="codex", codex_history_policy="local",
     )
@@ -3180,9 +3211,12 @@ def test_codex_local_history_strips_wrapped_pinned_prompt_without_dropping_real_
     assert deep is not None
     visible = [server._OVERLAP_STYLE_RE.sub(b"", row).decode().strip() for row in deep.lines]
     prompt_rows = [row for row in visible if row.startswith("› ") and row != "›"]
-    if case == "actual_repeat":
+    if repeated:
         assert len(prompt_rows) == 2
-        assert visible[visible.index(answer[-1]) + 1].startswith("› 请帮检查")
+        following = visible[visible.index(answer[-1]) + 1:]
+        assert following[int(collapsed)].startswith("› 请帮检查")
+        if collapsed:
+            assert following[0] == "‹"
     elif case.startswith("unaligned_") and case != "unaligned_tools":
         assert len(prompt_rows) == (3 if case == "unaligned_cross_turn_anchors" else 2)
         assert prompt_rows[-1].endswith("…")

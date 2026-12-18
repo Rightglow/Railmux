@@ -11053,6 +11053,18 @@ class App:
         """
         current_id = meta.session_id
         previous_id = running.codex_canonical_session_id
+        # A cold restore can read a dev10 binding before the first index
+        # snapshot invalidates a side chat previously adopted as a fork.
+        if (previous_id and previous_id != current_id
+                and not running.codex_history_generation_stamped
+                and running.logical_session_id == current_id):
+            hidden = getattr(getattr(self, "_codex_index", None), "hidden_status", None)
+            if callable(hidden) and isinstance(hidden(previous_id, refresh=False), str):
+                if not self._codex_rollout_is_exact_open(
+                    running, meta, server, codex_rollout_probes
+                ):
+                    return
+                previous_id = None
         if previous_id is None:
             logical_id = running.logical_session_id
             if (

@@ -46,6 +46,7 @@ from railmux.fast_display_history import (
     HistoryAction,
     LocalHistoryView,
     PeriodicPrefetchGate,
+    align_codex_dividers,
     claim_batched_forwarded_wheel,
     input_may_change_routes,
 )
@@ -298,6 +299,8 @@ class ScreenModel:
         self.width = 0
         self.height = 0
         self.rows: list[bytes] = []
+        self.history: LocalHistoryView | None = None
+        self._aligned: dict[int, bytes] = {}
 
     def apply(
         self,
@@ -334,6 +337,15 @@ class ScreenModel:
         self.sequence = update.sequence
         self.width = update.width
         self.height = update.height
+        aligned = align_codex_dividers(
+            self.rows, self.history.visible_routes if self.history else (), self.width,
+        )
+        if not clear and (aligned or self._aligned):
+            changed = tuple(sorted(set(changed) | {
+                i for i in aligned.keys() | self._aligned.keys()
+                if aligned.get(i) != self._aligned.get(i)
+            }))
+        self._aligned = aligned
         return AppliedScreen(
             width=update.width,
             height=update.height,
@@ -341,7 +353,10 @@ class ScreenModel:
             cursor_y=update.cursor_y,
             cursor_visible=update.cursor_visible,
             terminal_modes=update.terminal_modes,
-            rows=tuple(self.rows),
+            rows=(
+                tuple(aligned.get(i, row) for i, row in enumerate(self.rows))
+                if aligned else tuple(self.rows)
+            ),
             changed_rows=changed,
             clear=clear,
         )
@@ -2867,6 +2882,7 @@ def run(
         history_limit,
         wheel_lines=_local_history_wheel_lines(),
     )
+    model.history = history
     surface.screen_held = lambda: history.switch_deadline is not None
     history_paint = _DeferredHistoryPaint()
     selection = LocalTextSelection()
@@ -4132,6 +4148,7 @@ def run(
                         protocol_writer.replace(process.stdin)
                         decoder = ServerMessageDecoder()
                         model = ScreenModel()
+                        model.history = history
                         terminal_input = TerminalInputDecoder()
                         history.mark_reconnected()
                         history_paint.discard()

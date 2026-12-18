@@ -793,6 +793,22 @@ def test_scan_codex_session_skips_subagent_thread_source(tmp_path: Path):
     assert _scan_codex_session(p) is None
 
 
+def test_side_chat_is_activity_only_even_when_newer_than_parent(tmp_path):
+    sessions = tmp_path / "sessions" / "2026" / "07" / "09"
+    for name, source in (("parent", "user"), ("side", "tui_side_chat")):
+        _write_codex_session(
+            sessions / f"rollout-{name}.jsonl", name, "/tmp/proj",
+            originator="codex-tui", thread_source=source,
+            forked_from_id="parent" if name == "side" else None,
+            messages=[{"role": "user", "text": name}],
+        )
+    index = CodexIndex(tmp_path)
+    index.refresh()
+    assert index.representative_for("parent", refresh=False).session_id == "parent"
+    assert index.lineage_ids("parent", refresh=False) == {"parent"}
+    assert index.hidden_statuses() == {"side": "busy"}
+
+
 def test_codex_index_keeps_subagent_status_out_of_visible_sessions(
     tmp_path: Path,
 ):

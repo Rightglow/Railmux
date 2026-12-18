@@ -204,6 +204,30 @@ def test_same_codex_generation_does_not_manufacture_rollback(tmp_path) -> None:
     app._stamp_running.assert_not_called()
 
 
+def test_cold_restore_replaces_hidden_side_chat_only_with_open_main_thread(tmp_path):
+    sid = "019fc605-5188-7212-bc48-ea023fe8b73c"
+    project = Project(tmp_path, "-project", Path(), 1, 0.0)
+    running = _Running(
+        key=sid, tmux_name="cx-test", label="test", project=project, session_type="codex",
+        codex_canonical_session_id="side",
+    )
+    meta = SessionMeta(
+        project=project, session_id=sid, title="main", session_type="codex",
+        jsonl_path=tmp_path / f"rollout-2026-08-03T13-13-03-{sid}.jsonl",
+        message_count=2, token_total=0, last_mtime=2.0,
+    )
+    app = App.__new__(App)
+    app._codex_index = MagicMock()
+    app._codex_index.hidden_status.return_value = "busy"
+    app._stamp_running = MagicMock()
+    app._stamp_codex_history_state = MagicMock()
+    app._sync_codex_rewind_scrollback(running, meta, None, {"cx-test": {"side"}})
+    app._stamp_codex_history_state.assert_not_called()
+    app._sync_codex_rewind_scrollback(running, meta, None, {"cx-test": {"side", sid}})
+    app._stamp_codex_history_state.assert_called_once_with(running, meta)
+    assert running.codex_canonical_session_id == sid
+
+
 def test_same_thread_advances_only_to_open_segment(tmp_path, monkeypatch):
     sid = "019fc605-5188-7212-bc48-ea023fe8b73c"
     segment = "019fc7c1-a27c-7ae0-9937-7570552a112a"

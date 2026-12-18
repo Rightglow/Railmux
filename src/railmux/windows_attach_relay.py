@@ -1390,6 +1390,7 @@ class LocalPtyClient:
                 # escaping raw mode through an adapter-only traceback.
                 history_limit = HISTORY_DEFAULT_LINES
         self._history = LocalHistoryView(history_limit, wheel_lines=3)
+        self._renderer.model.history = self._history
         self._history_request_decoder = InputFrameDecoder()
         self._history_worker: HistoryCaptureWorker | None = None
         self._history_prefetch = PeriodicPrefetchGate()
