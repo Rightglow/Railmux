@@ -103,6 +103,65 @@ def test_local_history_view_scrolls_cached_lines_and_restores_at_bottom():
     assert view.active is False
 
 
+@pytest.mark.parametrize("right_width", [0, 37])
+def test_codex_down_continues_through_native_scrollback_only_after_local_exit(right_width):
+    view = LocalHistoryView()
+    width = 69 if right_width else 109
+    control = "↓ Back to bottom · esc".center(width)
+    rule = ("─" * width).encode()
+    live = (b"answer", f"\x1b[38;5;75m{control}\x1b[0m".encode(), rule,
+            "› ".encode(), rule, b"model", b"enter/esc latest")
+    earlier = tuple(f"older-{i}".encode() for i in range(30))
+
+    def refresh(now, rows, *, mouse=True):
+        request, = InputFrameDecoder().feed(view.begin_prefetch(now, force=True))
+        rid, _ = decode_history_prefetch(request.data)
+        route = HistorySnapshot(
+            rid, "%8", x=30, y=2, width=width, height=len(live), lines=earlier + rows,
+            mouse_forwardable=mouse, transcript_backed=True, codex_prompt_context="",
+            native_right_width=right_width,
+        )
+        view.accept_prefetch(HistoryBatch(rid, (route,)))
+
+    refresh(1.0, live)
+    up = SgrMouseEvent(b"\x1b[<64;50;4M", 64, 50, 4, True)
+    down = SgrMouseEvent(b"\x1b[<65;50;4M", 65, 50, 4, True)
+    assert view.pointer_event(up, "%8").render_history
+    if right_width:
+        right = SgrMouseEvent(b"\x1b[<65;105;4M", 65, 105, 4, True)
+        assert view.pointer_event(right, "%8").forwarded_input == right.raw
+        assert view.active
+    restored = view.pointer_event(down, "%8")
+    assert restored.restore_live and not restored.forwarded_input
+    assert view.pointer_event(down, "%8").forwarded_input == down.raw
+    assert view.page(b"\x1b[6~", 40, 2).forwarded_input == b"\x1b[6~"
+    refresh(2.0, live, mouse=False)
+    assert not view.pointer_event(down, "%8").forwarded_input
+    assert view.page(b"\x1b[6~", 40, 2).forwarded_input == b"\x1b[6~"
+    refresh(3.0, (b"answer", b"latest") + live[2:])
+    assert view.pointer_event(down, "%8") == HistoryAction()
+    assert view.page(b"\x1b[6~", 40, 2) == HistoryAction()
+
+
+@pytest.mark.parametrize("case", ["older", "quoted", "no-rule", "other-provider"])
+def test_back_to_bottom_text_is_not_enough_to_forward_wheels(case):
+    view = LocalHistoryView()
+    request, = InputFrameDecoder().feed(view.begin_prefetch(1.0))
+    rid, _ = decode_history_prefetch(request.data)
+    label = "↓ Back to bottom · esc"
+    control = (label if case == "quoted" else label.center(60)).encode()
+    rule = b"answer" if case == "no-rule" else ("─" * 60).encode()
+    route = HistorySnapshot(
+        rid, "%8", x=30, y=2, width=60, height=3 if case == "older" else 5,
+        lines=(b"older", control, rule, b"prompt", b"divider", b"status"),
+        mouse_forwardable=True, transcript_backed=True,
+        codex_prompt_context=None if case == "other-provider" else "",
+    )
+    view.accept_prefetch(HistoryBatch(rid, (route,)))
+    down = SgrMouseEvent(b"\x1b[<65;50;4M", 65, 50, 4, True)
+    assert view.pointer_event(down, "%8") == HistoryAction()
+
+
 def test_local_history_wheel_events_remain_one_row_during_a_burst():
     view = LocalHistoryView()
     prefetch = InputFrameDecoder().feed(view.begin_prefetch(1.0))[0]

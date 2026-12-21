@@ -16,6 +16,7 @@ from railmux.prompt_search import HOT_SOURCES, PromptScan, PromptSource, Prompts
 from railmux.session_cache import SessionCache
 from railmux.ui._widgets import ClickableRow
 from railmux.ui.modals import _action_legend, _modal_box
+from railmux.ui.running_pane import TASK_VIEWS, RunningEntry
 
 
 def _provider_attr(provider: str) -> str:
@@ -79,6 +80,8 @@ def _choice_markup(
     parts: list[tuple[str, str]] = [(base, f"{marker} ")]
     if choice.starred:
         parts.append((star_attr, "★ "))
+    if choice.running is not None:
+        parts.append((base, choice.running.activity + " "))
     parts.append((dim, "["))
     parts.extend(_highlight_runs(choice.provider, terms, provider_attr, match_attr))
     if input_hit:
@@ -122,6 +125,8 @@ class SessionChoice:
     on_open: Callable[[], None]
     starred: bool = False
     source: PromptSource | None = None
+    running: RunningEntry | None = None
+    model: str | None = None
 
     def input_terms(self, terms: tuple[str, ...]) -> tuple[str, ...]:
         fields = (self.provider, self.state, self.project, self.title)
@@ -263,6 +268,11 @@ class QuickOpen(urwid.WidgetWrap):
     ) -> None:
         self._on_close = on_close
         self._view = 0
+        self._task_view = 0
+        self._activity = urwid.Text("", wrap="ellipsis")
+        self._detail_visible = False
+        self._status_button = urwid.Button("", on_press=lambda _button: self._cycle_status())
+        self._status_row = urwid.AttrMap(self._status_button, "scope_chip")
         self._choices = tuple(choices)
         self._commands = tuple(commands)
         self._loading = loading
@@ -294,12 +304,12 @@ class QuickOpen(urwid.WidgetWrap):
         self._command_mode = False
         self._hint_offset = 0
         self._active_row: _ResultRow | _CommandRow | None = None
-        header = urwid.Pile([
+        self._header = urwid.Pile([
             self._caption,
             self._query_row,
             urwid.AttrMap(urwid.Divider("─"), "pane"),
         ])
-        header.focus_position = 1
+        self._header.focus_position = 1
         footer = urwid.Pile([
             urwid.AttrMap(urwid.Divider("─"), "pane"),
             _action_legend(
@@ -311,9 +321,10 @@ class QuickOpen(urwid.WidgetWrap):
             ),
         ])
         self._wide_footer = footer
+        self._overview_footer = urwid.Pile([self._activity, footer])
         self._short_footer = urwid.Text(("dim", "↵ Open  Tab  F3 Peek  Esc"), align="center", wrap="clip")
         self._command_footer = urwid.Text(("dim", "↑↓ Move  ↵ Run  Esc Close"), align="center", wrap="clip")
-        self._layout = urwid.Frame(self._list, header=header, footer=footer, focus_part="header")
+        self._layout = urwid.Frame(self._list, header=self._header, footer=footer, focus_part="header")
         self._frame = urwid.AttrMap(self._layout, "body")
         super().__init__(_modal_box(self._frame, title="Search sessions", pad_x=0))
         urwid.connect_signal(self._edit, "change", lambda _edit, text: self._rebuild(text, new_query=True))
@@ -331,6 +342,10 @@ class QuickOpen(urwid.WidgetWrap):
             else:
                 self._query_row.focus_position = 0
                 del self._query_row.contents[1]
+        details = size[1] >= 14 and size[0] >= 52
+        if details != self._detail_visible:
+            self._detail_visible = details
+            self._set_footer()
         compact = size[0] < 52
         if compact != self._compact:
             self._compact = compact
@@ -345,7 +360,10 @@ class QuickOpen(urwid.WidgetWrap):
         if self._command_mode:
             self._layout.footer = self._command_footer
         elif self._preview_choice is None:
-            self._layout.footer = self._short_footer if self._compact else self._wide_footer
+            if self._detail_visible and self._view == 1:
+                self._layout.footer = self._overview_footer
+            else:
+                self._layout.footer = self._short_footer if self._compact else self._wide_footer
         else:
             self._layout.footer = urwid.Pile([
                 urwid.Text(("title", "─ Your inputs · F3 Hide"), wrap="clip"),
@@ -411,6 +429,9 @@ class QuickOpen(urwid.WidgetWrap):
             label = f"{self._target} · Inputs {scanned}/{self._scan.total}"
         else:
             label = f"Open in {self._target}" if self._compact else f"Saved sessions open in {self._target}"
+        if self._view == 1 and not self._searching and not self._command_mode:
+            label = (f"Live · {self._target}" if self._compact
+                     else f"Across agents · Target {self._target} · F3 inputs")
         self._caption.set_text(("dim", label))
 
     def _cancel_scan(self) -> None:
@@ -465,18 +486,34 @@ class QuickOpen(urwid.WidgetWrap):
             del self._matches[_RESULT_LIMIT:]
             self._show_matches(self._edit.get_edit_text(), previous)
 
+    def _cycle_status(self) -> None:
+        if self._command_mode:
+            return
+        # Keep Tab's existing All / Running / Starred sequence intact.
+        self._task_view = (self._task_view + 1) % len(TASK_VIEWS) if self._view == 1 else 1
+        self._view = 1
+        self._rebuild(self._edit.get_edit_text())
+
     def _advance(self) -> None:
         if self._command_mode:
             return
+        self._task_view = 0
         self._view = (self._view + 1) % len(self._VIEWS)
         self._rebuild(self._edit.get_edit_text())
 
     def _rebuild(self, query: str, *, new_query: bool = False) -> None:
         self._cancel_scan()
         command_mode = bool(query.startswith(">") and self._commands)
-        if command_mode != self._command_mode:
-            self._command_mode = command_mode
-            self._set_footer()
+        self._command_mode = command_mode
+        self._set_caption()
+        overview = self._view == 1 and not command_mode
+        if overview != (len(self._header.contents) == 4):
+            if overview:
+                self._header.contents.insert(2, (self._status_row, self._header.options("pack")))
+            else:
+                del self._header.contents[2]
+            self._header.focus_position = 1
+        self._set_footer()
         if not query.strip() or self._command_mode:
             self._prompts.clear()
         if self._command_mode:
@@ -515,6 +552,9 @@ class QuickOpen(urwid.WidgetWrap):
             if choice.source is not None:
                 eligible += 1
             if self._view == 1 and choice.identity[0] != "running":
+                continue
+            if self._task_view and (choice.running is None
+                                    or choice.running.task_view != TASK_VIEWS[self._task_view]):
                 continue
             if self._view == 2 and not choice.starred:
                 continue
@@ -565,14 +605,16 @@ class QuickOpen(urwid.WidgetWrap):
 
     def _show_matches(self, query: str, previous: SessionChoice | None) -> None:
         terms = tuple(query.split())
+        if self._view == 1:
+            self._status_button.set_label(f"F2 {TASK_VIEWS[self._task_view]} ({self._total})")
         choices = [choice for _rank, choice, _snippet in self._matches]
         self._shown = choices
         self._active_row = None
         hint_rows: list[urwid.Widget] = []
-        if not query and self._commands:
+        if not query and self._commands and self._view != 1:
             hint_rows.append(
-                urwid.Text(("dim", "  > Commands · + inputs" if self._compact else
-                            "  Tip: type > for commands · Search titles and user inputs"))
+                urwid.Text(("dim", "  > Commands · F2 Needs you" if self._compact else
+                            "  Tip: type > for commands · F2 Needs you · Search titles and user inputs"))
             )
         self._hint_offset = len(hint_rows)
         result_rows: list[urwid.Widget] = [
@@ -603,13 +645,20 @@ class QuickOpen(urwid.WidgetWrap):
         # The search field keeps keyboard focus while the walker selects results.
         row, _ = self._rows.get_focus()
         active_row = row if isinstance(row, (_ResultRow, _CommandRow)) else None
-        if active_row is self._active_row:
+        if active_row is not None and active_row is self._active_row:
             return
         if self._active_row is not None:
             self._active_row.set_active(False)
         if active_row is not None:
             active_row.set_active(True)
         self._active_row = active_row
+        choice = active_row._choice if isinstance(active_row, _ResultRow) else None
+        if choice is None or choice.running is None or self._view != 1:
+            self._activity.set_text("")
+        else:
+            entry = choice.running
+            details = [entry.activity, entry.updated, entry.detail(), choice.model]
+            self._activity.set_text(("title", " · ".join(d for d in details if d)))
 
     def _selected(self) -> SessionChoice | None:
         if self._command_mode or not self._shown:
@@ -647,6 +696,8 @@ class QuickOpen(urwid.WidgetWrap):
                     self._open(choice)
         elif key == "tab":
             self._advance()
+        elif key == "f2":
+            self._cycle_status()
         elif key == "f3":
             self._toggle_preview()
         elif key in self._MOVEMENT:
@@ -661,6 +712,11 @@ class QuickOpen(urwid.WidgetWrap):
 
     def mouse_event(self, size, event, button, col, row, focus):
         handled = super().mouse_event(size, event, button, col, row, focus)
+        # A pointer may select a button in the header. Keep typing directed
+        # to the search field after activating either filter.
+        if event == "mouse press" and button == 1:
+            self._header.focus_position = 1
+            self._query_row.focus_position = 0
         if self._preview_choice is not self._selected():
             self._hide_preview()
         return handled

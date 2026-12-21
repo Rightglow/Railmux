@@ -35,6 +35,7 @@ import threading
 import time
 from bisect import bisect_left
 from collections import OrderedDict, deque
+from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
@@ -1666,9 +1667,13 @@ def _render_history_line(pyte: object, line: bytes, width: int) -> bytes:
     return _render_history_lines(pyte, (line,), width)[0]
 
 
-def _read_transcript_tail(fd: int, budget: int | None = None) -> tuple[str, bool]:
+def _read_transcript_tail(
+    fd: int, budget: int | None = None, *, end: int | None = None,
+) -> tuple[str, bool]:
     """Read a bounded, whole-record suffix from an already validated file."""
     size = os.fstat(fd).st_size
+    if end is not None:
+        size = min(size, end)
     limit = _TRANSCRIPT_MAX_BYTES if budget is None else min(budget, _TRANSCRIPT_MAX_BYTES)
     start = max(0, size - max(0, limit))
     if start == size:
@@ -1820,35 +1825,107 @@ _CODEX_SEGMENT_CACHE: OrderedDict[
 _CODEX_SEGMENT_CACHE_LIMIT = 8
 
 
+def _codex_record_at(fd: int, offset: int) -> dict:
+    """Read one bounded record, without scanning the abandoned suffix."""
+    with os.fdopen(fd, "rb", closefd=False) as stream:
+        stream.seek(offset)
+        line = stream.readline(1024 * 1024)
+    try:
+        record = json.loads(line)
+    except (ValueError, RecursionError):
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
+def _codex_ancestors(
+    path: Path, stack: ExitStack,
+) -> tuple[list[tuple[Path, int, tuple[int, int, int, int]]], bool]:
+    """Follow explicit parent IDs and exclusive byte cuts, oldest kept first."""
+    paths = tmux_server.codex_earlier_segments(path)
+    thread = tmux_server.codex_segment_thread(path)
+    opened = []
+    head = {}
+    if thread and "_" in path.stem:
+        live = tmux_server.open_owned_transcript_file(path)
+        if live is None:
+            return [], True
+        stack.callback(os.close, live)
+        head = _codex_record_at(live, 0)
+        if not head:
+            return [], True
+    while True:
+        payload = head.get("payload")
+        base = payload.get("history_base") if isinstance(payload, dict) else None
+        if base is not None:
+            if (not isinstance(base, dict) or head.get("type") != "session_meta"
+                    or payload.get("id") != thread):
+                return opened, True
+            ordinal = base.get("end_ordinal_exclusive")
+            end = base.get("end_byte_offset")
+            if (type(ordinal) is not int or ordinal < 0 or head.get("ordinal") != ordinal
+                    or type(end) is not int or end < 0):
+                return opened, True
+            if end == 0:
+                return opened, False
+            matches = [
+                i for i, candidate in enumerate(paths)
+                if (candidate.stem.split("_")[-1] if "_" in candidate.stem else thread)
+                == base.get("thread_id")
+            ]
+            if len(matches) != 1:
+                return opened, True
+            paths = paths[:matches[0] + 1]
+        elif not paths:
+            return opened, False
+        else:
+            # Older Codex versions wrote sequential files without a base.
+            end = None
+        segment = paths.pop()
+        fd = tmux_server.open_owned_transcript_file(segment)
+        if fd is None:
+            return opened, True
+        stack.callback(os.close, fd)
+        info = os.fstat(fd)
+        head = _codex_record_at(fd, 0)
+        if end is not None:
+            if (end > info.st_size or head.get("type") != "session_meta"
+                    or not isinstance(head.get("payload"), dict)
+                    or head["payload"].get("id") != thread):
+                return opened, True
+            os.lseek(fd, end - 1, os.SEEK_SET)
+            if os.read(fd, 1) != b"\n" or (
+                end < info.st_size and _codex_record_at(fd, end).get("ordinal") != ordinal
+            ):
+                return opened, True
+        else:
+            end = info.st_size
+        opened.insert(0, (segment, fd, (info.st_dev, info.st_ino, info.st_mtime_ns, end)))
+
+
 def _codex_earlier_raw_segments(
     path: Path, budget: int,
 ) -> tuple[list[str], bool]:
     """Read earlier Codex rollout segments within *budget*, oldest first."""
-    paths = tmux_server.codex_earlier_segments(path)
-    opened: list[tuple[int, int]] = []
+    stack = ExitStack()
     try:
-        for segment in paths:
-            fd = tmux_server.open_owned_transcript_file(segment)
-            if fd is None:
-                continue
-            opened.append((fd, os.fstat(fd).st_size))
+        opened, missing = _codex_ancestors(path, stack)
         chunks: list[str] = []
         truncated = False
         remaining = budget
-        for fd, size in reversed(opened):
-            raw, truncated = _read_transcript_tail(fd, remaining)
+        for _segment, fd, identity in reversed(opened):
+            size = identity[3]
+            raw, truncated = _read_transcript_tail(fd, remaining, end=size)
             if raw:
                 chunks.append(raw)
             if truncated:
                 break
             remaining -= size
         chunks.reverse()
-        return chunks, truncated
+        return chunks, truncated or missing
     except OSError:
         return [], True
     finally:
-        for fd, _size in opened:
-            os.close(fd)
+        stack.close()
 
 
 def _codex_earlier_history(
@@ -1859,18 +1936,10 @@ def _codex_earlier_history(
     Finished segments do not change, so their rendering is cached by the
     exact files it was built from.
     """
-    paths = tmux_server.codex_earlier_segments(path)
-    opened: list[tuple[Path, int, tuple[int, int, int, int]]] = []
+    stack = ExitStack()
     try:
-        for segment in paths:
-            fd = tmux_server.open_owned_transcript_file(segment)
-            if fd is None:
-                continue
-            info = os.fstat(fd)
-            opened.append(
-                (segment, fd,
-                 (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size)))
-        signature = tuple((str(item[0]), item[2]) for item in opened)
+        opened, missing = _codex_ancestors(path, stack)
+        signature = (missing, tuple((str(item[0]), item[2]) for item in opened))
         # Reuse finished history as the live file grows, but never serve
         # a cached suffix larger than the current allowance.
         total_size = sum(item[2][3] for item in opened)
@@ -1888,13 +1957,14 @@ def _codex_earlier_history(
         remaining = budget
         for index in range(len(opened) - 1, -1, -1):
             _segment, fd, identity = opened[index]
-            raw, truncated = _read_transcript_tail(fd, remaining)
+            raw, truncated = _read_transcript_tail(fd, remaining, end=identity[3])
             if raw:
                 raw_segments.append((index, raw))
             if truncated:
                 break
             remaining -= identity[3]
         raw_segments.reverse()
+        truncated = truncated or missing
         has_later_rollback = any(
             '"thread_rolled_back"' in seg_raw for _idx, seg_raw in raw_segments[1:]
         )
@@ -1920,8 +1990,7 @@ def _codex_earlier_history(
     except OSError:
         return "", True
     finally:
-        for _segment, fd, _identity in opened:
-            os.close(fd)
+        stack.close()
 
 
 def _transcript_rows(
@@ -2604,6 +2673,33 @@ def _codex_main_columns(
     return divider, tuple(cropped)
 
 
+def _codex_capture_source(marker: str, pid: int) -> str:
+    """A resumed writer can rotate before it has a message for the index."""
+    source = tmux_server.decode_transcript_source(marker)
+    if source is None or source.provider != "codex":
+        return marker
+    path = tmux_ctl.codex_writer_segment(pid, source.path)
+    if path is None or path == source.path or "_" not in path.stem:
+        return marker
+    candidate = tmux_server.encode_transcript_source("codex", source.session_id, path)
+    if not candidate:
+        return marker
+    opened = tmux_server.open_transcript_source(candidate)
+    if opened is None:
+        return marker
+    try:
+        head = _codex_record_at(opened[1], 0)
+        payload = head.get("payload")
+        if (head.get("type") == "session_meta" and isinstance(payload, dict)
+                and payload.get("id") == source.session_id):
+            return candidate
+    except OSError:
+        pass
+    finally:
+        os.close(opened[1])
+    return marker
+
+
 def _capture_pane_history(
     pyte: object,
     pane: _PaneGeometry,
@@ -2626,7 +2722,7 @@ def _capture_pane_history(
     timeline_format = (
         f"{timeline_marker} #{{history_size}} #{{pane_height}} #{{alternate_on}}"
     )
-    if pane.cursor_pane:
+    if pane.cursor_pane or pane.transcript_provider == "codex":
         timeline_format += " #{pane_pid}"
     try:
         if pane.history_server is not None and pane.history_pane_id is not None:
@@ -2762,9 +2858,12 @@ def _capture_pane_history(
             or cursor_transcript
         )
     ):
+        marker = pane.transcript_source
+        if transcript_provider == "codex" and captured_pid:
+            marker = _codex_capture_source(marker, captured_pid)
         transcript_entry = _transcript_rows(
             pyte,
-            pane.transcript_source,
+            marker,
             split[0] if split else pane.width,
             allow_stale=allow_stale_transcript,
         )

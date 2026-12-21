@@ -230,6 +230,7 @@ class SessionsPane(ScrollableSidebarPane, urwid.WidgetWrap):
         self._project: Project | None = None
         self._filter = ""
         self._loading = False
+        self._files_seen = 0
         self._running_ids: set[str] = set()
         self._favorite_ids: set[str] = set()
         self._active_session_id: str | None = None
@@ -364,16 +365,21 @@ class SessionsPane(ScrollableSidebarPane, urwid.WidgetWrap):
 
     def _no_project_text(self) -> str:
         if self._loading:
-            return f"Indexing {self._provider_label} sessions…"
+            return self._loading_text()
         return (
             f"Select a {self._provider_label} project above\n"
             "or choose + New project"
         )
 
-    def set_loading(self, loading: bool) -> None:
+    def _loading_text(self) -> str:
+        progress = f"\nFiles seen: {self._files_seen}" if self._files_seen else ""
+        return f"Indexing {self._provider_label} sessions…{progress}"
+
+    def set_loading(self, loading: bool, *, files_seen: int = 0) -> None:
         """Distinguish an unpublished provider index from a real empty list."""
-        if self._loading == loading:
+        if self._loading == loading and self._files_seen == files_seen:
             return
+        self._files_seen = files_seen
         self._loading = loading
         self._rendered_data = None
         if self._project is None:
@@ -474,7 +480,7 @@ class SessionsPane(ScrollableSidebarPane, urwid.WidgetWrap):
             ))
         if not rows:
             text = (
-                f"Indexing {self._provider_label} sessions…"
+                self._loading_text()
                 if self._loading
                 else "  (no matches — press / to edit, Ctrl-U to clear)"
                 if self._filter

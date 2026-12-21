@@ -739,3 +739,48 @@ def test_buttonbar_pressed_frame_precedes_callback_and_clears():
     clear(loop, None)
 
     assert bar._pressed_index is None
+
+
+def test_running_status_menu_pointer_and_keyboard_do_not_change_scope(app):
+    app._railmux_has_focus = True
+    app._sidebar.focus_position = 2
+    app._running_all_agents = True
+    app._running_pane.set_all_agents(True)
+    app._running = {
+        "wait": app_mod._Running("wait", "cx-wait", "demo/Wait", status="blocked"),
+        "read": app_mod._Running("read", "dv-read", "demo/Read", status="done"),
+    }
+    app._render_running_pane()
+    app._show_overlay = MagicMock()
+    app._close_modal = MagicMock()
+    size = (46, 26)
+    lines = [line.decode() for line in app._sidebar_body.render(size, focus=True).text]
+    y = next(i for i, row in enumerate(lines) if "RUNNING" in row)
+    assert app._sidebar_body.mouse_event(size, "mouse press", 1, lines[y].index("Status"), y, True)
+    menu = app._show_overlay.call_args.args[0]
+    menu.keypress((23, 8), "down")
+    menu.keypress((23, 8), "enter")
+    assert app._running_pane.task_filter == "Needs you"
+    assert app._running_pane.section_count == "1/2"
+    assert app._running_all_agents
+    app._on_input("f")
+    assert app._show_overlay.call_count == 2
+    menu = app._show_overlay.call_args.args[0]
+    menu.keypress((23, 8), "down")
+    menu.keypress((23, 8), "enter")
+    assert app._running_pane._remember_focus() == "dv-read"
+
+
+def test_failed_turn_does_not_create_a_second_unread_task(app):
+    from railmux.models import AttentionCategory, AttentionState
+
+    app._railmux_has_focus = True
+    running = app_mod._Running("one", "cx-one", "tools/Example", session_type="codex")
+    app._record_live_status_transition(running, "busy")
+    running.attention = AttentionState(AttentionCategory.UNKNOWN_ERROR, "Check account")
+    assert app._record_live_status_transition(running, "idle") == "idle"
+    assert not app._unread_finished
+    running.attention = None
+    app._record_live_status_transition(running, "busy")
+    assert app._record_live_status_transition(running, "idle") == "done"
+    assert app._unread_finished == {"cx-one"}

@@ -377,7 +377,7 @@ def test_running_row_attention_is_separate_from_idle_dot():
         AttentionCategory.UNKNOWN_ERROR, "Provider reported an error.")
     row = _RunningRow(RunningEntry(
         tmux_name="cc-x", label="test", status="idle", attention=attention))
-    text = row._wrapped_widget.base_widget
+    text = row._text
 
     assert text.text.startswith("• ! test")
     assert text.attrib[0][0] == "status_idle"
@@ -476,3 +476,52 @@ def test_active_running_entry_persists_after_context_selection_clears():
 
     pane.set_selected(None)
     assert _selected_tmux_names(pane) == {active.tmux_name}
+
+
+def test_task_views_are_disjoint_and_intersect_the_text_filter():
+    from railmux.ui.running_pane import TASK_VIEWS
+
+    error = AttentionState(AttentionCategory.UNKNOWN_ERROR, "Check account")
+    pane = RunningSessionsPane(MagicMock())
+    entries = [
+        _entry("wait", status="blocked"),
+        RunningEntry("error", "failure", "done", error, project_label="proj"),
+        _entry("finished", status="done"),
+        _entry("background", status="busy"),
+        _entry("other", project="elsewhere"),
+        _entry("cold", status="checking"),
+    ]
+    pane.set_running(entries)
+    pane._walker.set_focus(3)
+    pane.set_filter("project:proj")
+    counts = dict(pane.task_counts)
+    assert list(counts.values()) == [5, 2, 1, 1, 0, 1]
+    for view, names in zip(TASK_VIEWS[1:], [
+        ["wait", "error"], ["finished"], ["background"], [], ["cold"],
+    ]):
+        pane.set_task_filter(view)
+        assert pane.task_counts == counts
+        assert [row.entry.tmux_name for row in pane._walker if isinstance(row, _RunningRow)] == names
+        assert pane.section_count == f"{len(names)}/6"
+    pane.set_task_filter("Any status")
+    assert pane._remember_focus() == "background"
+    assert pane.filter_text == "project:proj"
+    pane.set_filter("")
+    assert pane.task_counts["Idle"] == 1
+
+
+def test_running_row_resizes_keep_one_line_and_live_selection():
+    selected = MagicMock()
+    pane = RunningSessionsPane(selected, boxed=False)
+    entry = _entry("one", "project/对话", status="busy")
+    pane.set_running([entry])
+    for width in (28, 52, 70, 28):
+        rows = pane.render((width, 1), focus=True).text
+        assert len(rows) == 1 and "对话" in rows[0].decode()
+        assert (b"Working" in rows[0]) == (width >= 52)
+    pane.set_opening("one")
+    assert b"Opening" in pane.render((28, 1)).text[0]
+    pane.set_opening(None)
+    assert b"Opening" not in pane.render((28, 1)).text[0]
+    pane.keypress((28, 1), "enter")
+    selected.assert_called_once_with(entry)

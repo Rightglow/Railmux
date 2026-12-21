@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0.dev1] - 2026-12-21
+
+### Added
+
+- Click Status or press `f` in Running to filter live sessions by state.
+  Needs you collects blocked tasks and reported errors or aborts. Unread
+  collects normal background completions you haven't opened yet.
+- Press `g` then `F2` to review tasks across agents. Cycle through statuses,
+  inspect reported problems, and use `F3` to peek at saved inputs.
+- Wider Running lists show activity and last update time. During the first
+  Codex scan, follow the file count and identify sessions still being checked.
+
+### Fixed
+
+- Codex Local history follows the resume point across rollout files and
+  omits discarded turns, including before the first new message on Linux.
+- Continue scrolling down when Local history reaches a live Codex pane
+  that still shows its own Back to bottom control.
+- Compact sidebars show how to open the selected conversation. A verified
+  local session conflict now points to Running and clears after a short delay.
+- Keep Running in place while you navigate the list, show which conversation
+  is opening, and keep a result unread if the connection fails.
+
 ## [0.5.4.dev12] - 2026-12-18
 
 ### Fixed

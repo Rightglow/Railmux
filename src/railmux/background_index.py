@@ -138,6 +138,11 @@ class BackgroundCodexIndex:
             return self._scanning or self._requested
 
     @property
+    def files_seen(self) -> int:
+        """Approximate progress without a second walk or a partial snapshot."""
+        return getattr(self._scanner, "files_seen", 0)
+
+    @property
     def has_snapshot(self) -> bool:
         return self.generation > 0
 

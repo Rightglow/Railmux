@@ -734,7 +734,7 @@ def test_running_lease_failure_stays_visible_on_its_row(
 
     assert running.lease_warning == "exact provider pane identity is unavailable"
     assert "⚠ exact provider pane identity is unavailable" in (
-        row._wrapped_widget.base_widget.text)
+        row.render((96,)).text[0].decode())
 
 
 def test_codex_rewind_keeps_one_stable_holder_anchor(
@@ -974,6 +974,36 @@ def test_resume_releases_claim_when_launch_double_does_not_take_it(
     app._warn_missing_mode_binary = MagicMock(return_value=False)
     assert not app._launch_resume(session)
     claim.close.assert_called_once_with()
+
+
+@pytest.mark.parametrize("same_process", [True, False])
+def test_local_resume_conflict_only_suggests_running_for_a_live_owner(
+    monkeypatch, tmp_path, same_process,
+):
+    app = App.__new__(App)
+    app._workspace = AgentWorkspace()
+    app._config = MagicMock(claude_binary="claude")
+    app._claude_home = tmp_path
+    app._launch = MagicMock()
+    app._set_status = MagicMock()
+    app._warn_missing_mode_binary = MagicMock(return_value=False)
+    session = SessionMeta(
+        project=Project(tmp_path, "-tmp", tmp_path / "project", 1, 1.0),
+        session_id="session-a", jsonl_path=tmp_path / "session-a.jsonl",
+        title="Shared", message_count=1, token_total=1, last_mtime=1.0, session_type="claude",
+    )
+    owner = session_lease.LeaseOwner(
+        "claude", "session-a", session_lease._bounded_host(), "instance", "%9", 42, "birth",
+    )
+    monkeypatch.setattr(session_lease, "acquire", MagicMock(side_effect=session_lease.LeaseConflict(owner)))
+    monkeypatch.setattr(session_lease, "process_start_token", lambda _: "birth" if same_process else "new")
+    monkeypatch.setattr(tmux_ctl, "pane_identity", lambda _: tmux_ctl.PaneIdentity(
+        "%9", 42, "cc-session-a", "$9", "@9", False, 80, 24))
+    assert not app._launch_resume(session)
+    app._launch.assert_not_called()
+    message, level = app._set_status.call_args.args
+    assert ("Check Running" in message) == same_process
+    assert level == ("warn" if same_process else "error")
 
 
 def test_delete_refuses_a_fresh_remote_lease(monkeypatch, tmp_path) -> None:

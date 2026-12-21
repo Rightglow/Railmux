@@ -34,12 +34,15 @@ class SidebarSection(urwid.WidgetWrap):
         count: Callable[[], str] | None = None,
         *,
         scope_toggle: tuple[Callable[[], str], Callable[[], None]] | None = None,
+        status_menu: tuple[Callable[[], str], Callable[[], None]] | None = None,
         collapse_toggle: tuple[Callable[[], bool], Callable[[], None]] | None = None,
     ) -> None:
         self.pane = pane
         self._title = title
         self._count = count
         self._scope_toggle = scope_toggle
+        self._status_menu = status_menu
+        self._status_hit: tuple[int, int, int] | None = None
         self._collapse_toggle = collapse_toggle
         self._scope_hit: tuple[int, int, int] | None = None
         self._collapse_hit: tuple[int, int, int] | None = None
@@ -112,6 +115,7 @@ class SidebarSection(urwid.WidgetWrap):
         title = [(title_attr, _truncate_title(stable + separator + detail, title_width))]
 
         self._scope_hit = None
+        self._status_hit = None
         if self._scope_toggle is not None:
             raw_scope = self._scope_toggle[0]()
             short_scope = raw_scope.split()[0] if raw_scope else raw_scope
@@ -149,10 +153,23 @@ class SidebarSection(urwid.WidgetWrap):
             if chosen_label is not None:
                 label_width = urwid.calc_width(chosen_label, 0, len(chosen_label))
                 title = [(title_attr, leading), (scope_attr, chosen_label)]
-                if detail and remaining > 1:
-                    title.append((title_attr, " " + _truncate_title(detail, remaining - 1)))
                 start = urwid.calc_width(prefix, 0, len(prefix)) + leading_width
                 self._scope_hit = (maxcol, start, start + label_width)
+                status = ""
+                if self._status_menu is not None:
+                    label = self._status_menu[0]()
+                    reserve = len(" [filtered]") if detail == "[filtered]" else 0
+                    for text in (f" {label} ", f" {label.split()[0]} ", " f "):
+                        if len(text) + 1 + reserve <= remaining:
+                            status = text
+                            remaining -= len(text) + 1
+                            break
+                if detail and remaining > 1:
+                    title.append((title_attr, " " + _truncate_title(detail, remaining - 1)))
+                if status:
+                    begin = len(prefix) + 1 + sum(urwid.calc_width(s, 0, len(s)) for _, s in title)
+                    self._status_hit = (maxcol, begin, begin + len(status))
+                    title.extend([(title_attr, " "), ("scope_chip", status)])
 
         used = fixed_width + sum(urwid.calc_width(text, 0, len(text)) for _, text in title)
         middle = " " + "─" * max(0, maxcol - used)
@@ -177,6 +194,11 @@ class SidebarSection(urwid.WidgetWrap):
 
     def mouse_event(self, size, event, button, col, row, focus):
         if row == 0 and event == "mouse press" and button == 1:
+            if self._status_menu is not None and self._status_hit is not None:
+                width, start, end = self._status_hit
+                if size[0] == width and start <= col < end:
+                    self._status_menu[1]()
+                    return True
             if self._scope_toggle is not None and self._scope_hit is not None:
                 width, start, end = self._scope_hit
                 if size[0] == width and start <= col < end:

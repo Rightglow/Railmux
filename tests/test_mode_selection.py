@@ -102,6 +102,7 @@ def test_cold_codex_index_sets_and_clears_sidebar_loading(monkeypatch):
     monkeypatch.setattr("railmux.ui.app.BackgroundCodexIndex", _Index)
     app = App.__new__(App)
     app._codex_index = _Index()
+    app._codex_index.files_seen = 0
     app._projects_pane = MagicMock()
     app._sessions_pane = MagicMock()
 
@@ -109,6 +110,10 @@ def test_cold_codex_index_sets_and_clears_sidebar_loading(monkeypatch):
 
     app._projects_pane.set_loading.assert_called_once_with(True)
     app._sessions_pane.set_loading.assert_called_once_with(True)
+
+    app._codex_index.files_seen = 32
+    app._set_index_loading(CODEX_MODE)
+    app._sessions_pane.set_loading.assert_called_with(True, files_seen=32)
 
     app._codex_index.has_snapshot = True
     app._set_index_loading(CODEX_MODE)

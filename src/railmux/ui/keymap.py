@@ -59,6 +59,8 @@ BINDINGS: list[Binding] = [
             contexts=_ALL_CTX),
     Binding(("a", "A"), "a", "agents", "_toggle_focused_scope",
             contexts=(CTX_SESSIONS, CTX_RUNNING)),
+    Binding(("f", "F"), "f", "status", "_open_running_status",
+            contexts=(CTX_RUNNING,)),
     Binding(("z", "Z"), "z", "zoom", "_toggle_sidebar_pane_zoom",
             contexts=_ALL_CTX),
     # All three — _open_info_modal adapts to the focused pane.
@@ -146,7 +148,7 @@ def hint_text_for(context: str | None = None, *, live: bool = False) -> str:
     priority = {
         CTX_PROJECTS: ("n", "/", "g", "↵"),
         CTX_SESSIONS: ("↵", "␣", "i", "a") if live else ("↵", "n", "r", "s", "␣"),
-        CTX_RUNNING: ("↵", "a", "/", "i", "␣"),
+        CTX_RUNNING: ("↵", "a", "f", "/", "i", "␣"),
     }.get(context)
     if priority:
         visible.sort(key=lambda b: priority.index(b.hint) if b.hint in priority else len(priority))

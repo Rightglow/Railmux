@@ -371,3 +371,31 @@ def test_snapshot_queries_collapse_rewind_lineage_but_keep_exact_lookup() -> Non
         assert index.get("root", refresh=False) == root
     finally:
         index.close()
+
+
+def test_first_scan_progress_does_not_publish_partial_sessions(tmp_path, monkeypatch):
+    from railmux import codex_index
+
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    (sessions / "rollout-test.jsonl").write_text("{}\n")
+    (sessions / "ignored.txt").touch()
+    started, finish = threading.Event(), threading.Event()
+
+    def scan(*args, **kwargs):
+        started.set()
+        finish.wait(5)
+        return None
+
+    monkeypatch.setattr(codex_index, "_scan_codex_rollout", scan)
+    index = BackgroundCodexIndex(tmp_path)
+    try:
+        index.refresh()
+        assert started.wait(3)
+        assert index.files_seen == 1
+        assert not index.has_snapshot
+        finish.set()
+        assert index.wait_for_generation(1)
+    finally:
+        finish.set()
+        index.close()

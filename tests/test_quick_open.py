@@ -535,3 +535,44 @@ def test_app_quick_open_commands_all_bind_existing_methods():
     win_commands = app._quick_open_commands()
     assert any(c.name == "Switch mode: Codex" for c in win_commands)
     assert not any(c.name == "Switch mode: Devin" for c in win_commands)
+
+
+def test_overview_filters_and_details_are_shared_without_opening_sessions():
+    from railmux.models import AttentionCategory, AttentionState
+    from railmux.ui.running_pane import RunningEntry
+
+    alert = AttentionState(AttentionCategory.UNKNOWN_ERROR, "Check account permissions")
+    entries = [
+        RunningEntry("cc-a", "a", "done", alert),
+        RunningEntry("cx-b", "b", "done"),
+        RunningEntry("dv-c", "c", "busy"),
+    ]
+    choices = [
+        SessionChoice(("running", "agent", e.tmux_name), e.label, "Agent", "demo",
+                      "Running", Mock(), running=e) for e in entries
+    ]
+    modal = QuickOpen(choices, Mock(), "Pane 1")
+    size = (72, 20)
+    modal.keypress(size, "f2")
+    assert modal._shown == choices[:1]
+    assert b"Check account permissions" in b"".join(modal.render(size).text)
+    modal._edit.set_edit_text("notfound")
+    empty = b"".join(modal.render(size).text)
+    assert b"Check account" not in empty and b"Needs you (0)" in empty
+    modal._edit.set_edit_text("")
+    modal.set_choices(choices[::-1], loading=False)
+    assert modal._selected() == choices[0]
+    for width in (40, 24, 72):
+        modal.render((width, 10), focus=True)
+    lines = [row.decode() for row in modal.render(size, focus=True).text]
+    y = next(i for i, row in enumerate(lines) if "F2 Needs you" in row)
+    for action in ("mouse press", "mouse release"):
+        modal.mouse_event(size, action, 1, lines[y].index("F2"), y, True)
+    modal.keypress(size, "b")
+    assert modal._edit.get_edit_text() == "b"
+    assert modal._shown == choices[1:2]
+    assert b"Unread" in b"".join(modal.render(size).text)
+    for c in choices:
+        c.on_open.assert_not_called()
+    modal.keypress(size, "enter")
+    choices[1].on_open.assert_called_once_with()

@@ -91,6 +91,8 @@ def test_cold_index_is_not_rendered_as_empty_sessions():
 
     assert "Indexing Codex sessions" in pane._walker[0].text
     assert "No Codex sessions" not in pane._walker[0].text
+    pane.set_loading(True, files_seen=42)
+    assert "Files seen: 42" in pane._walker[0].text
     assert pane.section_count == "…"
 
     pane.set_loading(False)

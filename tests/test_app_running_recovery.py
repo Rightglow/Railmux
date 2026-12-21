@@ -636,6 +636,10 @@ def test_generation_zero_keeps_exact_codex_stamp_visible(monkeypatch):
     assert complete is True
     assert app._running[session_id].tmux_name == "cx-new---abcdef-1"
     assert app._running[session_id].status == "busy"
+    assert app._running[session_id].checking
+    assert app._running_status_counts() == (0, 0, 0, 0)
+    mode = app._modes().for_tmux_name(app._running[session_id].tmux_name)
+    assert app._running_entry(app._running[session_id], mode).task_view == "Checking"
 
 
 def test_generation_zero_keeps_resolved_rewind_marker_resolved(monkeypatch):

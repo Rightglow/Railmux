@@ -670,7 +670,23 @@ def process_tree_has_rollout(pid: int, sessions_dir: Path, path: Path) -> bool:
     return any(target in _open_jsonl_paths(child, sessions_dir) for child in descendant_pids(pid))
 
 
-def _open_jsonl_paths(pid: int, sessions_dir: Path) -> set[Path]:
+def codex_writer_segment(pid: int, path: Path) -> Path | None:
+    """Find a unique same-thread writer on the pane itself, never a child tool."""
+    thread = tmux_server.codex_segment_thread(path)
+    if not thread or len(path.parents) < 4 or not proc_fs_available():
+        return None
+    root = Path(os.path.realpath(path.parents[3]))
+    matches = {
+        candidate for candidate in _open_jsonl_paths(pid, root, writable_only=True)
+        if tmux_server.codex_segment_thread(candidate) == thread
+        and len(candidate.parents) >= 4 and candidate.parents[3] == root
+    }
+    return next(iter(matches)) if len(matches) == 1 else None
+
+
+def _open_jsonl_paths(
+    pid: int, sessions_dir: Path, *, writable_only: bool = False,
+) -> set[Path]:
     """Paths of ``*.jsonl`` rollout files under *sessions_dir* that *pid* holds
     open, read from ``/proc/<pid>/fd/*``.
 
@@ -690,6 +706,14 @@ def _open_jsonl_paths(pid: int, sessions_dir: Path) -> set[Path]:
             continue
         if not target.endswith(".jsonl"):
             continue
+        if writable_only:
+            try:
+                with open(f"/proc/{pid}/fdinfo/{fd}", "rb") as info:
+                    flags = re.search(rb"^flags:\s*([0-7]+)$", info.read(4096), re.M)
+                if not flags or (int(flags[1], 8) & os.O_ACCMODE) == os.O_RDONLY:
+                    continue
+            except OSError:
+                continue
         real = os.path.realpath(target)
         # Fence to the codex sessions dir so an unrelated open .jsonl elsewhere
         # can never be mistaken for a rollout.

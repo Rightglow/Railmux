@@ -339,6 +339,25 @@ def align_codex_dividers(
 _COMMAND_CENTER = re.compile(r"(?:Command Center  |Agent command center  Group:)")
 
 
+def _codex_above_bottom(route: HistorySnapshot) -> bool:
+    """Recognize native scrollback beneath a Local Codex viewport."""
+    if route.codex_prompt_context is None:
+        return False
+    # The centered control sits directly above the full composer rule.
+    # Ignore quoted text in history, including rows outside the live pane.
+    live = route.lines[-route.height:]
+    label = "↓ Back to bottom · esc"
+    for index, raw in enumerate(live[:-1]):
+        if b"Back to bottom" not in raw:
+            continue
+        row = _history_text(raw).rstrip()
+        if (row.lstrip() == label
+                and abs(2 * len(row) - len(label) - route.width) <= 2
+                and _history_text(live[index + 1]).rstrip() == "─" * route.width):
+            return True
+    return False
+
+
 def codex_command_center_visible(rows: Sequence[bytes], x: int = 0) -> bool:
     """Recognize docked and narrow Codex thread pickers at a pane origin."""
     if len(rows) < 3 or b"enter" not in rows[0]:
@@ -1435,6 +1454,11 @@ class LocalHistoryView:
         # Non-mouse-aware panes stay isolated from tmux copy-mode.
         if direction < 0:
             if route.transcript_backed:
+                # Local has already returned to the live screen. Codex can
+                # itself be above the newest output after resume or resize.
+                if ((route.mouse_forwardable or page_key_direction(event.raw) < 0)
+                        and _codex_above_bottom(route)):
+                    return HistoryAction(forwarded_input=event.raw)
                 return HistoryAction()
             return HistoryAction(
                 forwarded_input=event.raw if route.mouse_forwardable else b""

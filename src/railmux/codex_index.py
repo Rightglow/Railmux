@@ -415,6 +415,8 @@ class CodexIndex:
         self._codex_home = codex_home
         self._sessions_dir = codex_home / "sessions"
         self._cache_path = cache_path
+        # Progress only. This scalar never grants access to unpublished rows.
+        self.files_seen = 0
         self._cache_dirty = False
         # path -> (file signature captured before parsing, metadata)
         self._entries: dict[Path, tuple[FileSignature, SessionMeta]] = {}
@@ -762,6 +764,7 @@ class CodexIndex:
     def _refresh(self) -> ScanReport:
         """Stat cached files and re-scan any whose mtime changed (or new files)."""
         started = time.monotonic()
+        self.files_seen = 0
         sessions_dir = self._sessions_dir
         if not sessions_dir.is_dir():
             # A genuinely absent provider home is a valid empty source.  An
@@ -806,6 +809,7 @@ class CodexIndex:
                         continue
                     path = Path(root) / name
                     current_paths.add(path)
+                    self.files_seen = len(current_paths)
                     try:
                         stat_count += 1
                         stat = path.stat()

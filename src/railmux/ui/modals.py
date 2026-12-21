@@ -477,6 +477,10 @@ class HelpModal(urwid.WidgetWrap):
             ("⬒ / ⬓", "Stacked. The filled half shows where sidebar actions open."),
             ("Green border", "Pane receiving keyboard input"),
         ]),
+        ("Task overview", [
+            ("f", "Filter Running by status. Needs you: blocked or failed. Unread: new results."),
+            ("g then F2", "Review live tasks across agents. F2 cycles status, F3 peeks at inputs."),
+        ]),
         ("Mouse", [
             ("Left click", "Preview a stopped session, or attach a running session"),
             ("Click ▾ / ▸", "Collapse or expand a sidebar section"),
@@ -686,6 +690,9 @@ class RunningInfoModal(_ReadOnlyInfoModal):
             if session.acu_cost is not None:
                 body_lines.append(urwid.Text(f"ACU cost:      {session.acu_cost:.2f}"))
             body_lines.extend(_attention_lines(session.attention))
+            if session.last_user_message:
+                body_lines.append(urwid.Text("Last user input"))
+                body_lines.append(urwid.Text(("dim", session.last_user_message), wrap="clip"))
         else:
             body_lines.append(urwid.Divider())
             body_lines.append(urwid.Text(("dim", "(session metadata not available)")))

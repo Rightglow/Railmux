@@ -231,6 +231,7 @@ see [FAQ 1](#1-how-do-i-copy-text-from-the-agent-pane).
 | `n` | Start a fresh session in the current project |
 | `g` | Search sessions across agents (type `>` for command palette) |
 | `a` | Toggle `[All]` scope in Sessions or Running |
+| `f` | Filter Running by task status |
 | `z` | Zoom / restore the focused sidebar pane (or click `▾`/`▸` on a pane title) |
 | `i` | Popup with session details |
 | `r` | Rename the focused session |
@@ -464,6 +465,12 @@ page is highlighted. Click a page label when mouse reporting is enabled and
 the remote tmux is 3.4 or newer. `Ctrl-B Tab` remains the portable keyboard
 toggle between `[R]` and the current Target agent.
 
+When a phone joins an existing workspace, it can open on the sidebar.
+Single-tap a Running row to select the target while keeping the list visible.
+Double-tap the row or press Enter on it to show the conversation. If you see
+an already-open warning, find the live conversation in Running. There is no
+need to stop it to switch devices.
+
 F8 still creates, removes, and remembers the second agent pane in compact mode,
 although only one page is shown at a time. F9 and divider-resize controls are
 unnecessary while a page already fills the screen, so they safely do nothing.
@@ -486,6 +493,28 @@ after a short timeout. This assistance is local to Termux and does not affect
 desktop terminals.
 
 ### Finding running sessions
+
+Click **Status** in the Running header or press `f` with Running focused.
+The menu counts only sessions in the current agent scope and text filter.
+Choose **Any status** to clear just the status filter. Use `a` to include
+all agents, or `/` to narrow the results further.
+
+- **Needs you** shows blocked sessions and reported errors or aborts.
+  Open the session to check for an approval or a question. An error can
+  remain visible after you read it.
+- **Unread** shows normal background completions you haven't opened.
+  Opening the live pane marks the result read. Browsing, searching and
+  peeking at saved inputs don't. A failed switch leaves it unread.
+- **Working** includes confirmed background waits. **Idle** shows other
+  available sessions. **Checking** means Railmux is still verifying a
+  recovered Codex session during indexing.
+
+Press `g` then `F2` to review **Needs you** across all agents. Press `F2`
+again for **Unread**, or click the status row to cycle through the views.
+This overview is a snapshot. Reopen it for the latest changes. On wider
+screens the selected row shows status details and the last update when
+available. Use `F3` for saved inputs or Enter to open. Tab still switches
+between All, Running and Starred and resets the status filter.
 
 Plain text matches the visible session label, project, and provider without
 searching message content. Add `project:<name>` to restrict the list to one
@@ -708,6 +737,8 @@ on their next history refresh.
   earlier turns from Codex session files and keeps live viewport colors.
   Long conversations can span several files. Local history follows new files
   and includes recent turns from earlier files within its read limit.
+  If you return to the live pane and Codex still shows `↓ Back to bottom`,
+  keep scrolling down or use Page Down to reach the newest output.
   While reading an answer in local history, the top row can show its prompt.
   Wrapped web links retain their full destination in the scrollback.
   When Codex opens a file, diff, or `/btw` chat on the right, scroll over the

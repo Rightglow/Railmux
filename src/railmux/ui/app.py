@@ -109,8 +109,8 @@ from railmux.ui.quick_open import (
     SessionChoice,
     recent_claude_sessions,
 )
-from railmux.ui.running_pane import RunningEntry, RunningSessionsPane
-from railmux.ui.sessions_pane import SessionsPane
+from railmux.ui.running_pane import TASK_VIEWS, RunningEntry, RunningSessionsPane
+from railmux.ui.sessions_pane import SessionsPane, _format_when
 from railmux.ui.sidebar import (
     DEFAULT_SIDEBAR_WEIGHTS,
     SidebarSection,
@@ -637,6 +637,7 @@ class _Running:
     # do not enter ``lease_session_ids`` until the UI thread consumes success
     # and independently observes the holder's advisory locks.
     lease_repair_result: tuple[frozenset[str], str | None] | None = None
+    checking: bool = False  # Live tmux identity awaiting the first Codex index.
 
     @property
     def is_placeholder(self) -> bool:
@@ -1323,6 +1324,7 @@ class App:
                 self._running_pane,
                 lambda: self._running_pane.sidebar_title,
                 lambda: self._running_pane.section_count,
+                status_menu=(self._running_pane.status_label, self._open_running_status),
                 scope_toggle=(
                     lambda: self._running_pane.sidebar_scope,
                     self._toggle_running_scope,
@@ -2495,7 +2497,13 @@ class App:
                     favorite_ids=self._favorite_ids_for_view(),
                 )
         if not self._show_attention_status(entry.attention):
-            self._set_status(f"→ {entry.label}")
+            workspace = self._agent_workspace()
+            if (workspace.presentation is WorkspacePresentation.COMPACT
+                    and workspace.compact_page is WorkspacePage.SIDEBAR
+                    and not steal_focus and not from_double):
+                self._set_status(f"Ctrl-B Tab to view · {entry.label}")
+            else:
+                self._set_status(f"→ {entry.label}")
         return True
 
     # --- history preview (display pane shows a transcript, not an agent session) ---
@@ -2850,7 +2858,6 @@ class App:
     def _attach_agent_slot(self, slot: AgentSlot, agent_tmux_name: str, *,
                            steal_focus: bool = True) -> bool:
         """Make *slot* display an agent through the selected safe transport."""
-        self._mark_running_seen(agent_tmux_name)
         self._last_attach_failure_reason = None
         if not self._agent_workspace().can_display(slot, agent_tmux_name):
             self._last_attach_failure_reason = (
@@ -2909,7 +2916,15 @@ class App:
         # fails. Double-click needs this flush too because its earlier draw only
         # painted the right-pane focus transition.
         self._paint_slot_active_tmux_target(slot, agent_tmux_name)
-        self._redraw_focus_state_now()
+        pane = getattr(self, "_running_pane", None)
+        if previous_tmux_name != agent_tmux_name and isinstance(pane, RunningSessionsPane):
+            pane.set_opening(agent_tmux_name)
+            try:
+                self._redraw_focus_state_now()
+            finally:
+                pane.set_opening(None)
+        else:
+            self._redraw_focus_state_now()
         running = self._by_tmux(agent_tmux_name)
         if running is not None and getattr(running, "is_legacy", False):
             outcome = self._display_transport().attach(
@@ -2954,6 +2969,7 @@ class App:
                     and compact_return_page is not compact_target_page):
                 self._select_workspace_page(compact_return_page)
             return False
+        self._mark_running_seen(agent_tmux_name)
         if not outcome.display_stable:
             self._check_agent_slot_size(slot)
         if steal_focus:
@@ -5968,6 +5984,21 @@ class App:
                 self._session_lease_ids(session_meta),
             )
         except session_lease.LeaseConflict as exc:
+            owner = exc.owner
+            pane = (
+                tmux_ctl.pane_identity(owner.pane_id)
+                if owner and owner.pane_id and re.fullmatch(r"%[0-9]+", owner.pane_id)
+                else None
+            )
+            if (owner is not None and pane is not None and not pane.dead
+                    and session_lease.owner_matches_pane(
+                        owner, pane.pane_id, pane.pane_pid)):
+                # All clients see the same tmux bar. A local conflict is
+                # actionable in Running and must not look like an enduring
+                # connection failure when another terminal attaches.
+                self._set_status(
+                    "Check Running · Already open on this host", "warn")
+                return False
             self._set_status(
                 f"Resume refused: {exc}",
                 "error",
@@ -8153,7 +8184,8 @@ class App:
                     tmux_name=tmux_name,
                     label=f"{project.display_name}/{title}",
                     project=project,
-                    status="busy",
+                    status="busy",  # Preserve conservative lifecycle handling until verified.
+                    checking=True,
                     session_type=session_type,
                     lease_anchor_ids=lease_anchor_ids,
                     codex_canonical_session_id=canonical_id,
@@ -9504,7 +9536,10 @@ class App:
         if projects_pane is not None:
             projects_pane.set_loading(loading)
         if sessions_pane is not None:
-            sessions_pane.set_loading(loading)
+            if loading and mode.project_source == ProjectSource.CODEX and index.files_seen:
+                sessions_pane.set_loading(True, files_seen=index.files_seen)
+            else:
+                sessions_pane.set_loading(loading)
 
     @staticmethod
     def _provider_platform_supported(mode: AgentMode) -> bool:
@@ -10439,6 +10474,8 @@ class App:
             if not self._is_actively_viewing(running.tmux_name):
                 unread.add(running.tmux_name)
                 should_notify = True
+        if running.attention is not None:
+            unread.discard(running.tmux_name)
         last_map[running.tmux_name] = base
         if should_notify:
             self._maybe_ring_notification_bell()
@@ -11011,9 +11048,10 @@ class App:
                     r.label = f"{meta.project.display_name}/{meta.display_title}"
                 raw_status = self._effective_status(
                     meta, child_probes, server, codex_rollout_probes)
+                r.checking = False
+                r.attention = meta.attention
                 r.status = self._record_live_status_transition(r, raw_status)
                 r.last_mtime = meta.last_mtime
-                r.attention = meta.attention
                 if self._agent_workspace().target.agent_tmux_name == r.tmux_name:
                     if meta.attention is None:
                         self._attention_notice_key = None
@@ -11255,6 +11293,9 @@ class App:
         Focus is restored by tmux name in ``set_running``, so the highlighted
         row follows its session across the reorder."""
         now = time.time()
+        if (getattr(self, "_railmux_has_focus", False)
+                and getattr(getattr(self, "_sidebar", None), "focus_position", None) == 2):
+            return
         if now - self._running_sort_ts < _RUNNING_SORT_INTERVAL:
             return
         self._running_sort_ts = now
@@ -11281,7 +11322,8 @@ class App:
                 else path.name if path is not None else ""
             ),
             provider_label=mode.label,
-            status=r.status,
+            status="checking" if r.checking else r.status,
+            updated=_format_when(r.last_mtime) if r.last_mtime else "",
             attention=r.attention,
             identity_token=r.orphan.creation_token if r.orphan is not None else None,
             legacy=r.is_legacy,
@@ -11302,6 +11344,17 @@ class App:
             self._show_mode_sessions(self._selected_project, sessions)
         scope = "all agents" if self._sessions_all_agents else self._active_mode().label
         self._set_status(f"Sessions · {scope}")
+
+    def _open_running_status(self) -> None:
+        pane = self._running_pane
+        items = [
+            (f"{label:<13} {pane.task_counts[label]:>4}", partial(pane.set_task_filter, label))
+            for label in TASK_VIEWS
+        ]
+        menu = ContextMenu(items, on_close=self._close_modal, title="Running status",
+                           focused=TASK_VIEWS.index(pane.task_filter))
+        self._show_overlay(menu, width=23, height=len(items) + 2, fixed_width=True,
+                           fixed_height=True, click_outside_to_close=True)
 
     def _toggle_running_scope(self) -> None:
         self._running_all_agents = not self._running_all_agents
@@ -11347,7 +11400,7 @@ class App:
                 title if separator else entry.label, mode.label, entry.project_label,
                 self._quick_running_status(running),
                 partial(self._open_quick_running, entry, running),
-                bool(ids & starred),
+                bool(ids & starred), running=entry,
             ))
 
         codex = (
@@ -11375,7 +11428,7 @@ class App:
                 # must still switch panes, never resume a second writer.
                 index = live_rows[key]
                 if index is not None and choices[index].source is None:
-                    choices[index] = replace(choices[index], source=source)
+                    choices[index] = replace(choices[index], source=source, model=meta.model)
                 continue
             mode = self._modes().get(meta.session_type)
             title = self._renames.get(meta.session_id) or meta.display_title
@@ -13608,9 +13661,8 @@ class App:
             elif current == "reduced":
                 if workspace.presentation is WorkspacePresentation.COMPACT:
                     self._set_status(
-                        "Compact view: use the status page buttons or "
-                        "Ctrl-B Tab to move between Railmux and the Target "
-                        "agent.",
+                        "Ctrl-B Tab switches pages · Compact view shows "
+                        "one page at a time.",
                         "info",
                         force=True,
                     )
@@ -13831,6 +13883,8 @@ class App:
         """Count live running sessions as ``(blocked, done, busy, idle)``."""
         blocked = done = busy = idle = 0
         for item in getattr(self, "_running", {}).values():
+            if getattr(item, "checking", False):
+                continue
             if item.status == "blocked":
                 blocked += 1
             elif item.status == "done":

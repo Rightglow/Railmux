@@ -97,3 +97,16 @@ def test_newly_blocked_does_not_jump_inside_throttle_window():
     app._maybe_resort_running()
 
     assert list(app._running) == ["idle", "blocked"]
+
+
+def test_sort_waits_until_the_user_leaves_running():
+    from types import SimpleNamespace
+
+    app = _app({"older": _r("older", 1), "newer": _r("newer", 2)}, 0)
+    app._sidebar = SimpleNamespace(focus_position=2)
+    app._railmux_has_focus = True
+    app._maybe_resort_running()
+    assert list(app._running) == ["older", "newer"]
+    app._railmux_has_focus = False
+    app._maybe_resort_running()
+    assert list(app._running) == ["newer", "older"]

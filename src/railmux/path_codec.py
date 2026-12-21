@@ -145,10 +145,9 @@ def _scan_recover(encoded: str, best_path: Path) -> Path:
             return resolved
 
         # This prefix matched textually but its subtree doesn't contain the
-        # real path — a false match (e.g. a coincidental "/home/scratch" dir
-        # when the true path is "/home/scratch.user_inf/..."). Keep trying
-        # shallower prefixes rather than giving up: a shorter verified prefix
-        # (down to "/home") often lets _resolve_tail recover the real path.
+        # real path. For example, "/home/demo" can match the start of
+        # "/home/demo.user_data/...". Keep trying shallower prefixes.
+        # Even "/home" can let _resolve_tail recover the full path.
         continue
 
     return best_path

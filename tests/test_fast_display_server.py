@@ -2890,6 +2890,91 @@ def test_large_previous_segment_keeps_complete_tail_within_budget(tmp_path, monk
     assert server._codex_earlier_raw_segments(live, 0) == ([], True)
 
 
+def test_codex_resume_follows_parent_cuts_before_and_after_first_turn(tmp_path):
+    server = fast_display_server
+    root = tmp_path / "sessions" / "2026" / "11" / "02"
+    root.mkdir(parents=True)
+    thread = "019d0000-0000-7000-8000-000000000001"
+    parent_id = "019d0000-0000-7000-8000-000000000002"
+    sibling_id = "019d0000-0000-7000-8000-000000000003"
+    child_id = "019d0000-0000-7000-8000-000000000004"
+
+    def segment(hour, suffix=""):
+        return root / f"rollout-2026-11-02T0{hour}-00-00-{thread}{suffix}.jsonl"
+
+    def meta(ordinal, parent=None, cut=0):
+        payload = {"id": thread, "cwd": "/w"}
+        if parent:
+            payload["history_base"] = {
+                "thread_id": parent, "end_ordinal_exclusive": ordinal, "end_byte_offset": cut,
+            }
+        return json.dumps({"type": "session_meta", "ordinal": ordinal, "payload": payload}) + "\n"
+
+    def prompt(ordinal, text):
+        return json.dumps({"type": "event_msg", "ordinal": ordinal, "payload": {
+            "type": "item_completed", "item": {"type": "UserMessage",
+            "content": [{"type": "text", "text": text}]}}}, ensure_ascii=False) + "\n"
+
+    original = meta(0) + prompt(1, "first 问题")
+    segment(1).write_text(original + prompt(2, "discarded first"))
+    parent = segment(2, "_" + parent_id)
+    middle = meta(2, thread, len(original.encode())) + prompt(3, "second")
+    parent.write_text(middle + prompt(4, "discarded second"))
+    segment(3, "_" + sibling_id).write_text(meta(0) + prompt(1, "wrong sibling"))
+    child = segment(4, "_" + child_id)
+    cut = len(middle.encode())
+    child.write_text(meta(4, parent_id, cut))
+    marker = server.tmux_server.encode_transcript_source("codex", thread, child)
+    pyte = server._extended_pyte(__import__("pyte"))
+    for turn in ("", prompt(5, "fresh turn")):
+        child.write_text(meta(4, parent_id, cut) + turn)
+        entry = server._transcript_rows(pyte, marker, 70, allow_stale=False)
+        rendered = b"\n".join(entry.rows).decode()
+        assert rendered.index("first 问题") < rendered.index("second")
+        assert "discarded" not in rendered and "wrong sibling" not in rendered
+        assert ("fresh turn" in rendered) == bool(turn)
+    assert server._codex_earlier_raw_segments(child, 10000) == ([original, middle], False)
+    assert server._codex_earlier_raw_segments(child, cut) == ([middle], True)
+    # Reusing a cache entry with the same budget must respect a changed cut.
+    child.write_text(meta(3, parent_id, len(middle.splitlines(True)[0].encode())))
+    earlier, truncated = server._codex_earlier_history(child, 70, 10000)
+    assert not truncated and "second" not in earlier and "first 问题" in earlier
+    for bad in (meta(4, parent_id, cut - 1), meta(5, parent_id, cut),
+                meta(4, child_id, cut), meta(4, parent_id, cut + 10000)):
+        child.write_text(bad)
+        assert server._codex_earlier_raw_segments(child, 10000) == ([], True)
+        assert server._codex_earlier_history(child, 70, 10000) == ("", True)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="requires procfs")
+def test_codex_resume_prefers_only_verified_pane_writer(tmp_path):
+    server = fast_display_server
+    thread = "019d0000-0000-7000-8000-000000000001"
+    segment = "019d0000-0000-7000-8000-000000000002"
+    root = tmp_path / "sessions" / "2026" / "11" / "02"
+    root.mkdir(parents=True)
+    old = root / f"rollout-2026-11-02T01-00-00-{thread}.jsonl"
+    live = root / f"rollout-2026-11-02T02-00-00-{thread}_{segment}.jsonl"
+    old.touch()
+    marker = server.tmux_server.encode_transcript_source("codex", thread, old)
+    expected = server.tmux_server.encode_transcript_source("codex", thread, live)
+
+    def capture():
+        return server._codex_capture_source(marker, os.getpid())
+
+    live.write_text(json.dumps({"type": "session_meta", "payload": {"id": segment}}) + "\n")
+    with live.open("a"):
+        assert capture() == marker
+    live.write_text(json.dumps({"type": "session_meta", "payload": {"id": thread}}) + "\n")
+    with live.open("r"):
+        assert capture() == marker
+    with live.open("a"), old.open("r"):
+        assert capture() == expected
+        with old.open("a"):
+            assert capture() == marker
+    assert capture() == marker
+
+
 def test_transcript_rows_join_earlier_codex_rollout_segments(tmp_path):
     pyte = fast_display_server._extended_pyte(__import__("pyte"))
     thread = "01a19ab1-1a91-7651-9329-f25ee87872ab"

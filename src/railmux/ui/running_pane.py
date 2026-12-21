@@ -8,7 +8,7 @@ from pathlib import Path
 import urwid
 
 from railmux.fuzzy import fuzzy_match
-from railmux.models import AttentionState
+from railmux.models import AttentionCategory, AttentionState
 from railmux.ui._widgets import (
     ClickableRow,
     ScrollableSidebarPane,
@@ -23,11 +23,15 @@ from railmux.ui.sessions_pane import (
 )
 
 
+# The scope (which CLIs) and task view (which outcomes) are independent.
+TASK_VIEWS = ("Any status", "Needs you", "Unread", "Working", "Idle", "Checking")
+
+
 @dataclass(frozen=True)
 class RunningEntry:
     tmux_name: str  # detached tmux session name (cc-<id>)
     label: str      # display label, e.g. "ger-lang/Refactor X" or "claude-chat/(new)"
-    status: str = "idle"  # "idle" | "busy" | "blocked" | "done"
+    status: str = "idle"  # idle | busy | blocked | done | checking
     attention: AttentionState | None = None
     project_label: str = ""
     provider_label: str = "Agent"
@@ -37,6 +41,39 @@ class RunningEntry:
     legacy: bool = False
     lease_warning: str | None = None
     project_path: Path | None = None
+    updated: str = ""  # Display precision avoids rebuilding rows on every output write.
+
+    @property
+    def task_view(self) -> str:
+        # A live retry supersedes a previous alert. Never present an error
+        # as an unread success, even during a busy -> done transition.
+        if self.status == "checking":
+            return "Checking"
+        if self.status == "busy":
+            return "Working"
+        if self.status == "blocked" or self.attention is not None:
+            return "Needs you"
+        return "Unread" if self.status == "done" else "Idle"
+
+    @property
+    def activity(self) -> str:
+        if self.status == "blocked":
+            return "Blocked"
+        if self.attention is not None and self.task_view == "Needs you":
+            return "Aborted" if self.attention.category == AttentionCategory.ABORTED else "Error"
+        return self.task_view
+
+    def detail(self) -> str:
+        if self.status == "blocked":
+            return "Check for a question or approval request"
+        if self.attention is not None and self.task_view == "Needs you":
+            return " ".join(self.attention.summary.split())[:180]
+        return {
+            "Checking": "Verifying session metadata",
+            "Unread": "Finished in the background · open to mark read",
+            "Working": "In progress",
+            "Idle": "Ready for input",
+        }[self.task_view]
 
     @staticmethod
     def provider_prefix(provider_label: str) -> str:
@@ -57,6 +94,8 @@ class _RunningRow(ClickableRow):
             markup.extend([_ATTENTION_MARK, " "])
         elif align_attention:
             markup.append("  ")
+        if entry.status == "checking":
+            markup.append(("dim", "Checking… "))
         if shared_project:
             # Keep the original label for filtering, actions and status messages.
             prefix = entry.provider_prefix(entry.provider_label)
@@ -69,13 +108,37 @@ class _RunningRow(ClickableRow):
         if entry.lease_warning:
             markup.extend([("status_blocked", "  ⚠ "),
                            ("legacy", entry.lease_warning)])
-        text = urwid.Text(markup, wrap="ellipsis")
+        self._markup = markup
+        self._text = urwid.Text(markup, wrap="ellipsis")
+        self._metadata = urwid.Text("", align="right", wrap="clip")
+        self._columns = urwid.Columns([self._text])
+        self._level = 0
         # Map the status colour onto the selected background, too.
         row_attr = _SELECTED_MAP if is_selected else "live"
-        super().__init__(urwid.AttrMap(text, row_attr, focus_map=_FOCUS_REMAP),
+        super().__init__(urwid.AttrMap(self._columns, row_attr, focus_map=_FOCUS_REMAP),
                          on_click, on_double_click, on_right_click,
                          click_key=entry.tmux_name,
                          immediate_click=True)
+
+    def set_opening(self, active: bool) -> None:
+        self._text.set_text([("title", "Opening… "), *self._markup] if active else self._markup)
+
+    def render(self, size, focus=False):
+        # Keep a fixed one-row hit target. Never wrap metadata below a title.
+        level = 2 if size[0] >= 70 else 1 if size[0] >= 52 else 0
+        if level != self._level:
+            self._level = level
+            del self._columns.contents[1:]
+            if level:
+                self._columns.contents.append((self._metadata, self._columns.options(
+                    "given", 21 if level == 2 else 10)))
+        if level:
+            label = self.entry.activity
+            if level == 2:
+                label += f"  {self.entry.updated:>10}"
+            if label != self._metadata.text:
+                self._metadata.set_text(("dim", label))
+        return super().render(size, focus)
 
 
 class RunningSessionsPane(ScrollableSidebarPane, urwid.WidgetWrap):
@@ -100,7 +163,11 @@ class RunningSessionsPane(ScrollableSidebarPane, urwid.WidgetWrap):
         self._visible_count = 0
         self._entries: list[RunningEntry] = []
         self._filter = ""
+        self.task_filter = TASK_VIEWS[0]
+        self.task_counts = dict.fromkeys(TASK_VIEWS, 0)
+        self._before_task_filter: str | None = None
         self._pre_filter_focus: str | None = None
+        self._opening: _RunningRow | None = None
         self._active_tmux_name: str | None = None
         self._selected_tmux_name: str | None = None
         self._rendered_data: tuple | None = None
@@ -141,9 +208,37 @@ class RunningSessionsPane(ScrollableSidebarPane, urwid.WidgetWrap):
     @property
     def section_count(self) -> str:
         total = len(self._entries)
-        if not self._filter:
+        if not self._filter and self.task_filter == TASK_VIEWS[0]:
             return str(total)
         return f"{self._visible_count}/{total}"
+
+    def status_label(self) -> str:
+        if self.task_filter != TASK_VIEWS[0]:
+            return self.task_filter
+        needs = self.task_counts["Needs you"]
+        return f"Status !{needs}" if needs else "Status"
+
+    def set_task_filter(self, view: str) -> None:
+        if view not in TASK_VIEWS or view == self.task_filter:
+            return
+        if self.task_filter == TASK_VIEWS[0]:
+            self._before_task_filter = self._remember_focus()
+        self.task_filter = view
+        self._rerender()
+        if view == TASK_VIEWS[0]:
+            self._restore_focus(self._before_task_filter)
+            self._before_task_filter = None
+
+    def set_opening(self, tmux_name: str | None) -> None:
+        if self._opening is not None:
+            self._opening.set_opening(False)
+            self._opening = None
+        if tmux_name is not None:
+            for row in self._walker:
+                if isinstance(row, _RunningRow) and row.entry.tmux_name == tmux_name:
+                    self._opening = row
+                    row.set_opening(True)
+                    break
 
     def set_active(self, tmux_name: str | None) -> None:
         """Persistently highlight the session attached in the right pane."""
@@ -184,6 +279,7 @@ class RunningSessionsPane(ScrollableSidebarPane, urwid.WidgetWrap):
         # strings happen to be equal, so clearing cannot target a foreign row.
         if not capture_focus:
             self._pre_filter_focus = None
+            self._before_task_filter = None
         if self._filter == needle:
             return
         previous = self._filter
@@ -248,6 +344,12 @@ class RunningSessionsPane(ScrollableSidebarPane, urwid.WidgetWrap):
         prior = self._remember_focus()
         self._entries = list(entries)
         visible = self._visible_entries()
+        self.task_counts = dict.fromkeys(TASK_VIEWS, 0)
+        self.task_counts[TASK_VIEWS[0]] = len(visible)
+        for entry in visible:
+            self.task_counts[entry.task_view] += 1
+        if self.task_filter != TASK_VIEWS[0]:
+            visible = [entry for entry in visible if entry.task_view == self.task_filter]
         self._visible_count = len(visible)
         shared_project = ""
         if self._all_agents and visible:
@@ -261,7 +363,9 @@ class RunningSessionsPane(ScrollableSidebarPane, urwid.WidgetWrap):
             self._linebox.set_title(self.section_title)
         if not visible:
             scope = "agent" if self._all_agents else self._provider_label
-            if self._filter:
+            if self.task_filter != TASK_VIEWS[0]:
+                text = f"  No matches · f for status ({self.task_filter})"
+            elif self._filter:
                 text = (
                     f"  (no matching {scope} sessions — "
                     "press / to edit, Ctrl-U to clear)"

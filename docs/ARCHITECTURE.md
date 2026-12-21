@@ -715,6 +715,15 @@ During streaming, a complete one-line latest prompt immediately followed
 by indented continuation text can be the only matching anchor. Preserve
 the recorded reply if the body has no alignment within that turn.
 
+The live Codex pane can itself be scrolled above the latest output.
+Returning from a Local overlay consumes the final Local scroll event.
+On subsequent downward input, check the live main-column rows of the
+current Local Codex route for the centered `↓ Back to bottom · esc`
+control directly above the full composer rule. While it is present,
+forward Page Down and mouse-enabled downward wheel events unchanged.
+Never synthesize Escape, forward an upward gesture on this evidence, or
+search older transcript rows or the native right column for the control.
+
 Protocol v20 adds the native right width (including the divider) to both
 history messages. The original pane ID and input generation still identify
 one physical pane. The overlay and pinned prompt cover only the main column.
@@ -741,6 +750,17 @@ same thread's earlier segments under the same sessions root, opened with the
 same owned-regular-file rule, within the shared transcript byte budget.
 When a previous file exceeds the remaining allowance, keep its newest
 complete records. Cache finished segments by file identity and byte allowance.
+
+For a segmented Codex resume with `history_base`, follow the named parent
+segment (or the initial thread ID) recursively. Apply the exclusive byte
+offset before budgeting or rendering, including the raw rollback path.
+Validate the record boundary and ordinal, and include the effective endpoint
+in the cache signature. An invalid or ambiguous link ends the readable
+suffix. Only older records without explicit ancestry use chronological order.
+Before the first message makes a segment indexable, Linux history capture
+can use a unique writable file on the captured pane PID with matching
+thread, sessions root and metadata. This does not rebind the agent, change
+the session index or grant authority to resume or delete a session.
 
 The thread UUID precedes the optional segment UUID. A newer segment of the
 same thread refreshes the live locator after the pane's process tree opens
@@ -1396,6 +1416,11 @@ underlying `CodexIndex` tree walk or rollout parser. Repeated requests coalesce,
 ordinary scans are rate-limited, and placeholder discovery may request a
 shorter bounded interval without creating another worker or an unbounded scan
 loop.
+
+During a first scan, the worker reports only a scalar file count for
+progress. It counts paths encountered, including cached or excluded files.
+No partial metadata is published. A provisional live entry displays Checking
+and stays outside the four activity counts until its metadata is verified.
 
 Each successful publication increments a generation and carries complete
 frozen `SessionMeta` values. Do not reconstruct a selected subset of their
@@ -2209,6 +2234,17 @@ Glyph and colour changes must preserve that distinction between keyboard focus
 and the remembered Target pane across supported tmux/terminal combinations.
 
 ## Liveness, activity, and attention are separate axes
+
+Running and the cross-agent search snapshot share a derived task view.
+Checking takes precedence during recovery. Active work (including a retry)
+remains Working. Blocked tasks and terminal attention outcomes go to Needs
+you. Only a normal unseen completion is Unread. The remainder is Idle.
+These views partition the live entries. They do not confer process authority.
+The Running status menu counts after provider scope and text filtering.
+It applies the status filter last and keeps the existing row callbacks.
+Status refreshes continue while Running has focus, but the periodic recency
+sort waits until focus leaves. A failed display transaction never marks its
+intended destination read.
 
 Detached tmux/process ownership determines whether a session is running.
 Provider lifecycle records determine conversational activity (`idle`, `busy`,

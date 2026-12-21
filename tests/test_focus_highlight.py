@@ -1078,6 +1078,24 @@ def test_stable_same_target_skips_geometry_chrome_and_binding_reprojection():
     app._set_railmux_focus.assert_called_once_with(True, force_border=False)
 
 
+@pytest.mark.parametrize("compact", [True, False])
+def test_running_background_selection_shows_page_hint_only_on_compact_sidebar(compact):
+    app = App.__new__(App)
+    app._workspace = AgentWorkspace()
+    if compact:
+        app._workspace.presentation = WorkspacePresentation.COMPACT
+        app._workspace.compact_page = WorkspacePage.SIDEBAR
+    app._running = {}
+    app._cancel_pending_double_focus = MagicMock()
+    app._attach_in_right_pane = MagicMock(return_value=True)
+    app._set_status = MagicMock()
+    entry = RunningEntry(tmux_name="cx-live", label="Live")
+    assert app._on_running_select(entry, steal_focus=False)
+    app._attach_in_right_pane.assert_called_once_with("cx-live", steal_focus=False)
+    assert app._set_status.call_args.args[0] == (
+        "Ctrl-B Tab to view · Live" if compact else "→ Live")
+
+
 def test_compact_background_attach_uses_full_target_then_returns_page():
     app = App.__new__(App)
     app._workspace = AgentWorkspace()
@@ -1116,7 +1134,9 @@ def test_compact_background_attach_uses_full_target_then_returns_page():
     transport.attach.side_effect = attach
     app._display_transport_manager = transport
 
+    app._unread_finished = {"cx-live", "other"}
     assert app._attach_agent_slot(slot, "cx-live", steal_focus=False)
+    assert app._unread_finished == {"other"}
 
     assert selected == [WorkspacePage.SECONDARY, WorkspacePage.SIDEBAR]
     assert slot.agent_tmux_name == "cx-live"
@@ -1198,7 +1218,9 @@ def test_failed_attach_restores_prior_active_target_immediately():
     app._display_transport_manager.attach.return_value = AttachOutcome(
         False, DisplayTransportKind.SWAP, "test failure")
 
+    app._unread_finished = {"cc-new"}
     assert not app._attach_agent_slot(slot, "cc-new", steal_focus=False)
+    assert app._unread_finished == {"cc-new"}
 
     assert [item.args for item in
             app._sessions_pane.set_active_session.call_args_list] == [

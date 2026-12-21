@@ -14,6 +14,12 @@ from railmux.config import default_config_path
 
 
 _HIGHLIGHTS = {
+    "0.6.0": (
+        "Press f in Running to filter by status. Needs you shows blocked tasks and errors.",
+        "Unread shows background results you haven't opened yet.",
+        "Press g then F2 to review tasks across agents. F3 peeks at your saved inputs.",
+        "Recovered Codex sessions show Checking while the first index loads.",
+    ),
     "0.5.4": (
         "Try Cursor Agent on Linux. Press m and select Cursor to start or resume a chat.",
         "Press g to search your past prompts across agents, then F3 to peek at matches.",
