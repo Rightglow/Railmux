@@ -3542,7 +3542,7 @@ def run(
                 return
             if part not in (b"\x1b[I", b"\x1b[O"):
                 if may_change_routes:
-                    restore = history.invalidate_routes()
+                    restore = history.invalidate_for_key()
                     route_refresh_needed = True
                 elif latest_screen is not None:
                     restore = history.cancel_for_input(
@@ -3558,7 +3558,7 @@ def run(
                 )
                 return
         if may_change_routes:
-            history.invalidate_routes()
+            history.invalidate_for_key()
             route_refresh_needed = True
         if not opaque_paste and termux_touch and part == b"\033[I":
             # Android may restore the terminal View with its cursor a few
@@ -4215,7 +4215,7 @@ def run(
                 if (
                     not args.no_mouse
                     and latest_screen is not None
-                    and now >= next_history_prefetch
+                    and (history.switch_needs_capture or now >= next_history_prefetch)
                 ):
                     if route_refresh_needed or periodic_prefetch.should_request():
                         prefetch = history.begin_prefetch(now)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import os
 from dataclasses import replace
 from unittest.mock import MagicMock
@@ -160,6 +161,94 @@ def test_back_to_bottom_text_is_not_enough_to_forward_wheels(case):
     view.accept_prefetch(HistoryBatch(rid, (route,)))
     down = SgrMouseEvent(b"\x1b[<65;50;4M", 65, 50, 4, True)
     assert view.pointer_event(down, "%8") == HistoryAction()
+
+
+@pytest.mark.parametrize("rules", [True, False])
+def test_streaming_codex_waits_for_the_new_body_without_freezing_a_stale_tail(rules):
+    view = LocalHistoryView()
+    request, = InputFrameDecoder().feed(view.begin_prefetch(1.0))
+    rid, _ = decode_history_prefetch(request.data)
+    earlier = tuple(f"old-{i}".encode() for i in range(292))
+    rule = ("─" * 64).encode() if rules else b""
+    rows = (b"first", b"second", b"partial", b"", rule, "› draft".encode(), rule, b"clock")
+    route = HistorySnapshot(
+        rid, "%8", x=5, y=1, width=64, height=len(rows), lines=earlier + rows,
+        mouse_forwardable=True, transcript_backed=True, codex_prompt_context="",
+        native_right_width=37, more_available=True,
+    )
+    view.accept_prefetch(HistoryBatch(rid, (route,)))
+
+    def screen(body):
+        texts = ("first", "second", body, "", "─" * 64 if rules else "",
+                 "› edit", "─" * 64 if rules else "", "new clock")
+        header = " Side chat ×".ljust(30) + "+  ›"
+        return [b"status"] + [
+            ("左  │" + text.ljust(64) + "│" + (header if i == 0 else "side output")).encode()
+            for i, text in enumerate(texts)
+        ]
+
+    up = SgrMouseEvent(b"up", 64, 10, 4, True)
+    down = SgrMouseEvent(b"down", 65, 10, 4, True)
+    # Sidebar, draft, clock and right-pane changes alone keep the instant path.
+    view.reconcile_layout(screen("partial"))
+    assert view.wheel(up).render_history
+    assert view.wheel(down).restore_live
+    updated = rows[:2] + ("新 streamed result".encode(),) + rows[3:]
+    view.reconcile_layout(screen("新 streamed result"))
+    first = view.wheel(up)
+    assert not first.render_history and not view.overlays()
+    msg, = InputFrameDecoder().feed(first.protocol_frame)
+    request_id, x, y, _ = decode_history_request(msg.data)
+    assert (x, y) == (10, 4)
+    assert not view.wheel(up).protocol_frame
+    fresh = replace(route, request_id=request_id, lines=earlier + updated)
+    assert view.accept(fresh).render_history
+    assert view.viewports["%8"].offset == 2
+    assert updated[2] in view.overlays()[0][1]
+    frozen = view.overlays()
+    view.reconcile_layout(screen("later"))
+    assert view.overlays() == frozen
+    view.cancel()
+    pending, = InputFrameDecoder().feed(view.wheel(up).protocol_frame)
+    request_id, *_ = decode_history_request(pending.data)
+    view.wheel(down)
+    assert not view.accept(replace(fresh, request_id=request_id)).render_history
+    assert not view.active
+
+
+def test_sidebar_key_revalidates_without_painting_live_between_frozen_frames():
+    view = LocalHistoryView()
+    stream = io.BytesIO()
+    surface = TerminalSurface(stream)
+    surface.screen_held = lambda: view.switch_deadline is not None
+    screen = ScreenModel().apply(_keyframe(width=80, height=4), os.terminal_size((80, 4)))
+    pane = HistorySnapshot(1, "%8", 30, 0, 50, 4, tuple(f"row {i}".encode() for i in range(30)))
+
+    def refresh(*panes):
+        frame, = InputFrameDecoder().feed(view.begin_prefetch(1.0, force=True))
+        request_id, _ = decode_history_prefetch(frame.data)
+        return view.accept_prefetch(HistoryBatch(request_id, panes))
+
+    refresh(pane)
+    assert view.wheel(SgrMouseEvent(b"up", 64, 40, 2, True)).render_history
+    frozen = view.overlays()
+    surface.paint(screen, frozen)
+    before = stream.getvalue()
+    assert screen_input_may_change_routes(b"f", view, screen)
+    assert view.invalidate_for_key() and view.switch_needs_capture
+    surface.paint_overlays(screen, view.overlays(), restore_live=True)
+    assert stream.getvalue() == before
+    action = refresh(pane)
+    assert action.restore_live and view.overlays() == frozen
+    surface.paint_overlays(screen, view.overlays(), restore_live=True)
+    assert stream.getvalue() != before
+    # A modal with no agent targets has to release the hold too.
+    assert view.invalidate_for_key()
+    assert refresh().restore_live and not view.active
+    assert view.switch_deadline is None
+    view.invalidate_for_key()
+    assert refresh(pane).render_history and view.overlays() == frozen
+    surface.close()
 
 
 def test_local_history_wheel_events_remain_one_row_during_a_burst():

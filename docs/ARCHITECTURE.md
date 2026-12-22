@@ -501,6 +501,12 @@ deep response replaces its pane cache as one capture rather than merging two
 style generations. Additional wheel-up ticks received during an initial
 bounded request accumulate into its eventual offset. An existing frozen
 viewport retains its immutable snapshot while that mutable cache changes.
+Local Codex also takes the cumulative entry path when a fresh main-column
+body on screen contains text missing from the cached live tail. Compare
+only on the first upward gesture. Ignore sidebar, right-panel, composer and
+footer updates, pinned prompts and wrapping at the transcript seam. The live
+screen is only a freshness check. It never supplies rows to splice into the
+transcript.
 Once routing identifies an agent-history gesture, every wheel tick contributes
 to the viewport distance. POSIX/macOS clients use one row per tick; the managed
 Windows client uses the common native three-row wheel step. The client paints
@@ -525,6 +531,12 @@ repaint. Captures without a new route keep the hold until a later update or
 the 400 ms deadline. If the destination cannot be confirmed in time, the
 client paints live and refreshes the routes. Incoming output continues to
 advance the screen model throughout the wait.
+
+Keyboard route changes use the same bounded paint hold when a history
+viewport is active or a modal hides a saved viewport. Request a fresh
+capture even if a key produces no redraw. The same pane or a modal with
+no agent panes can complete this refresh. Pointer switches still require
+a changed destination.
 
 On native Windows, a content-only frame still being committed to the physical
 terminal does not invalidate the geometry of the last frame already visible to

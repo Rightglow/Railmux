@@ -1951,7 +1951,7 @@ class LocalPtyClient:
                     self._apply_history_action(HistoryAction(restore_live=restore))
                     return
                 restore = (
-                    self._history.invalidate_routes()
+                    self._history.invalidate_for_key()
                     if may_change_routes
                     else self._history.cancel_for_input(
                         screen.cursor_x,
@@ -1962,7 +1962,7 @@ class LocalPtyClient:
                 )
                 self._apply_history_action(HistoryAction(restore_live=restore))
             elif may_change_routes:
-                self._history.invalidate_routes()
+                self._history.invalidate_for_key()
             if may_change_routes:
                 self._routes_force_refresh = True
             self._write_provider_input(part)

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0.dev2] - 2026-12-22
+
+### Fixed
+
+- Keep the current reading position visible while sidebar keyboard actions
+  refresh pane information on SSH and managed Windows displays.
+- When Codex streams new text ahead of Local history, wait for an updated
+  snapshot on the first upward scroll so the new text stays visible.
+
 ## [0.6.0.dev1] - 2026-12-21
 
 ### Added

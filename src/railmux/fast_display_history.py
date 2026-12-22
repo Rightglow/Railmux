@@ -28,6 +28,8 @@ from railmux.fast_display_input import (
     SelectionSource,
     _display_units,
     _display_width,
+    _plain_display_row,
+    _row_text,
     page_key_direction,
 )
 from railmux.fast_display_protocol import (
@@ -546,7 +548,8 @@ class LocalHistoryView:
         self._sidebar_changed = False
         self._routes_ready = False
         self.switch_deadline: float | None = None
-        self._switch_origin: frozenset[tuple[str, int]] = frozenset()
+        self._switch_origin: frozenset[tuple[str, int]] | None = frozenset()
+        self._screen_rows: Sequence[bytes] = ()
         self._switch_screen_updated = False
         self.content_cache: dict[str, HistorySnapshot] = {}
         self._unverified_after_reconnect: set[str] = set()
@@ -590,6 +593,9 @@ class LocalHistoryView:
         The live screen can arrive before the independent history capture.
         Only a fresh routing batch may enable Local again.
         """
+        # Keep only the current screen reference. Compare text on entry to
+        # Local history, never on each streaming frame or while frozen.
+        self._screen_rows = rows
         # F9 and the clickable status control both travel via the controller.
         # A prefetch issued at input time can still describe the old sidebar.
         for raw in rows[-1:] + rows[:1]:
@@ -696,7 +702,7 @@ class LocalHistoryView:
             destinations = self._route_identities(batch.snapshots)
             # A status/sidebar redraw can precede the actual window switch.
             # A missing old route alone does not establish a destination.
-            if not destinations.difference(self._switch_origin):
+            if self._switch_origin is not None and not destinations.difference(self._switch_origin):
                 return HistoryAction()
             self._end_switch()
         # Replacement is atomic: hidden/removed panes immediately stop being
@@ -1095,6 +1101,21 @@ class LocalHistoryView:
             for route in routes if route.pane_id is not None
         )
 
+    def invalidate_for_key(self) -> bool:
+        """Revalidate sidebar input without flashing the underlying live pane."""
+        deadline = self.switch_deadline
+        hold = self.active or deadline is not None or (
+            self._routes_ready and not self.visible_routes and bool(self._saved_viewports)
+        )
+        restore = self.invalidate_routes()
+        if hold:
+            # A key can leave the same agent visible or open an empty modal
+            # route. Both are valid answers, unlike a pending pane switch.
+            self._switch_origin = None
+            self.switch_deadline = deadline or time.monotonic() + _HISTORY_SWITCH_TIMEOUT
+            self._switch_screen_updated = True
+        return restore
+
     def _invalidate_for_click(self, event: SgrMouseEvent, now: float | None) -> bool:
         deadline = self.switch_deadline
         routes_known = self._routes_ready or deadline is not None
@@ -1115,12 +1136,14 @@ class LocalHistoryView:
     def mark_reconnected(self) -> bool:
         """Preserve bounded text but distrust it until fresh routes re-anchor."""
         was_active = self.invalidate_routes()
+        self._screen_rows = ()
         self._saved_viewports.clear()
         self._unverified_after_reconnect = set(self.content_cache)
         return was_active
 
     def clear_cache(self) -> None:
         self.invalidate_routes()
+        self._screen_rows = ()
         self._saved_viewports.clear()
         self.content_cache.clear()
         self._unverified_after_reconnect.clear()
@@ -1217,6 +1240,46 @@ class LocalHistoryView:
             and left.height == right.height
         )
 
+    def _codex_body_changed(self, snapshot: HistorySnapshot) -> bool:
+        """A streaming reply can outrun the latest periodic capture."""
+        if (not snapshot.transcript_backed or snapshot.codex_prompt_context is None
+                or len(self._screen_rows) < snapshot.y + snapshot.height
+                or len(snapshot.lines) < snapshot.height):
+            return False
+        # The capture ends at the live bottom even when a pinned header was
+        # removed at the top. Compare only main-column output above the
+        # composer, excluding the changing footer, draft and adjacent panes.
+        end = snapshot.x + snapshot.width
+        rule = "─" * snapshot.width
+        rules = 0
+        above_prompt = False
+        for index in range(snapshot.height - 1, -1, -1):
+            row = self._screen_rows[snapshot.y + index]
+            cells, _ = _plain_display_row(row, end)
+            text = _row_text(cells[snapshot.x:]).rstrip()
+            if text == rule:
+                rules += 1
+                continue
+            # Some Codex layouts use a background fill instead of rules.
+            if not above_prompt and text.startswith("›"):
+                above_prompt = True
+                continue
+            if not (above_prompt or rules >= 2) or not text.strip():
+                continue
+            if index < 2 and (text.startswith("› ") or text.strip() == "‹"):
+                continue
+            position = len(snapshot.lines) - snapshot.height + index
+            body = "".join(text.split())
+            if body == "".join(_history_text(snapshot.lines[position]).split()):
+                continue
+            # At the seam a wrapped link can span adjacent projected rows.
+            if index < 4:
+                nearby = snapshot.lines[max(0, position - 3):position + 3]
+                if body in "".join("".join(map(_history_text, nearby)).split()):
+                    continue
+            return True
+        return False
+
     def _start_history(
         self,
         route: HistorySnapshot,
@@ -1231,9 +1294,8 @@ class LocalHistoryView:
             cached = route
         loaded_limit = min(len(cached.lines), self.history_limit)
         target_lines = min(self.history_limit, _HISTORY_INITIAL_LINES)
-        if cached.more_available and loaded_limit < min(
-            target_lines, _HISTORY_PREFETCH_LINES
-        ):
+        short = cached.more_available and loaded_limit < min(target_lines, _HISTORY_PREFETCH_LINES)
+        if short or self._codex_body_changed(cached):
             self.cancel_pane(route.pane_id)
             request_id = self._allocate_request_id()
             self._deep_pending[request_id] = _PendingHistory(
@@ -1244,9 +1306,8 @@ class LocalHistoryView:
                 max(1, initial_offset),
             )
             self._deep_requests += 1
-            # A byte-budgeted or older peer may return less than the normal
-            # coherent routing capture. Keep the live pane intact until one
-            # cumulative response arrives rather than expose a short suffix.
+            # Keep the live pane intact until a single cumulative response
+            # arrives. A short or stale suffix can hide newly streamed rows.
             return HistoryAction(
                 protocol_frame=encode_history_request(
                     request_id, event.x, event.y, target_lines
