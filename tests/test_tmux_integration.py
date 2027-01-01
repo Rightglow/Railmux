@@ -2227,6 +2227,11 @@ def test_cold_windows_proxy_binds_history_to_its_own_real_tmux_client(monkeypatc
 
     monkeypatch.setattr(client, "bind_session", bind)
     monkeypatch.setattr(client, "pump", pump)
+    # Act like a real terminal throughout shutdown. On macOS, restoring
+    # termios with TCSADRAIN can wait for the master to consume output.
+    reader = subprocess.Popen(
+        ["cat"], stdin=master, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
     try:
         assert tmux_server.discover_target() is None
         with monkeypatch.context() as m:
@@ -2242,6 +2247,8 @@ def test_cold_windows_proxy_binds_history_to_its_own_real_tmux_client(monkeypatc
         assert target is not None
         assert bound == [tmux_server.target_session_id(target, "railmux")]
     finally:
+        reader.terminate()
+        reader.wait(timeout=3)
         os.close(master)
         os.close(slave)
         subprocess.run(tmux_server.tmux_argv("kill-server"), capture_output=True)
