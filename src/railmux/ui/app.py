@@ -5995,6 +5995,12 @@ class App:
             )
         except session_lease.LeaseConflict as exc:
             owner = exc.owner
+            remote_host = owner.remote_host if owner else None
+            if remote_host:
+                # Pane IDs are local to a tmux server. Keep the destination
+                # visible even on a narrow status bar.
+                self._set_status(f"Open on {remote_host}", "error")
+                return False
             pane = (
                 tmux_ctl.pane_identity(owner.pane_id)
                 if owner and owner.pane_id and re.fullmatch(r"%[0-9]+", owner.pane_id)

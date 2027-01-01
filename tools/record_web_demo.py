@@ -734,7 +734,8 @@ def _running_row_follows_empty_state(output: bytes | bytearray) -> bool:
     """Whether the latest Codex repaint replaced its empty Running state."""
     return (
         output.rfind(b"railmux/(new)")
-        > output.rfind(b"(no running Codex sessions)")
+        # The host qualifier can wrap in a narrow sidebar.
+        > output.rfind(b"(no running Codex sessions")
     )
 
 

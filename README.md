@@ -592,8 +592,11 @@ If the same Claude Code or Codex history root is shared across hosts, Railmux
 uses a provider-session lease to prevent two machines from resuming the same
 conversation concurrently. A remotely owned conversation remains in Sessions
 as **running on HOST**, but is not presented as a locally attachable Running
-entry; resume fails safely until that host's exact provider pane exits. The
-lease follows detached agents across Soft Quit and covers every known Codex
+entry. To continue the live conversation from another device, run
+`railmux ssh HOST` using the original machine's SSH alias or full hostname,
+then select the session in **Running**. To resume on a different host, first
+exit that agent on the original machine. Detaching leaves the agent running.
+The lease follows detached agents across Soft Quit and covers every known Codex
 rewind-lineage ID at resume; later rewinds retain a stable locked lineage
 anchor. Delete also checks the shared lease immediately before
 starting and refuses remotely owned history. The shared filesystem must provide

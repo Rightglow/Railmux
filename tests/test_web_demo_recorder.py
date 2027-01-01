@@ -93,7 +93,7 @@ def test_startup_surface_normalizes_pipe_newlines_for_terminal_replay(
 
 def test_running_milestone_survives_repaint_chunk_boundaries() -> None:
     output = bytearray(
-        b"railmux/(new)\n(no running Codex sessions)\n"
+        b"railmux/(new)\n(no running Codex sessions on this host)\n"
     )
     assert not record_web_demo._running_row_follows_empty_state(output)
 

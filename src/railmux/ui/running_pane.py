@@ -172,7 +172,7 @@ class RunningSessionsPane(ScrollableSidebarPane, urwid.WidgetWrap):
         self._selected_tmux_name: str | None = None
         self._rendered_data: tuple | None = None
         self._walker = urwid.SimpleFocusListWalker(
-            [urwid.Text(("dim", "  (no running sessions)"), align="left")]
+            [urwid.Text(("dim", "  (no running sessions on this host)"), align="left")]
         )
         self._listbox = urwid.ListBox(self._walker)
         # Keep App's pane-focus colour on chrome instead of leaking it into
@@ -371,7 +371,7 @@ class RunningSessionsPane(ScrollableSidebarPane, urwid.WidgetWrap):
                     "press / to edit, Ctrl-U to clear)"
                 )
             else:
-                text = f"  (no running {scope} sessions)"
+                text = f"  (no running {scope} sessions on this host)"
             self._walker[:] = [urwid.Text(("dim", text), align="left")]
             return
         align_attention = self._all_agents and any(e.attention is not None for e in visible)

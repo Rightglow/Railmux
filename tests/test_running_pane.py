@@ -87,7 +87,10 @@ def test_set_running_empty():
     pane = RunningSessionsPane(on_select=lambda e: None)
     pane.set_running([])
     assert isinstance(pane._walker[0], urwid.Text)
-    assert "no running" in pane._walker[0].text.lower()
+    assert "on this host" in pane._walker[0].text
+    pane.set_filter("missing")
+    assert "no matching" in pane._walker[0].text
+    assert "on this host" not in pane._walker[0].text
 
 
 def test_set_running_restores_focus():

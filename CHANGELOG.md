@@ -15,7 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gap during exit no longer produces a misleading cross-host warning.
 - When tmux reports an abnormal exit in a swapped pane, show the exit status
   and where to reopen the conversation. Normal exits stay quiet.
-
+- When a conversation is active on another host, name that host in the
+  resume prompt, including on narrow screens. An empty Running list now
+  explains that it shows only sessions on the connected host.
 - Enable Local history, selection and path clicks on the first Windows
   Terminal launch, including when that launch creates the tmux server.
 - Give a Windows SSH host the same time as a local launch to recognize an

@@ -1121,16 +1121,24 @@ def test_resume_refuses_active_cross_host_lease(
     app._set_status = MagicMock()
     app._codex_yolo_enabled = MagicMock(return_value=False)
     app._codex_env = MagicMock(return_value={"CODEX_HOME": str(tmp_path / ".codex")})
+    lookup = MagicMock()
+    monkeypatch.setattr(tmux_ctl, "pane_identity", lookup)
     monkeypatch.setattr(
         "railmux.ui.app.session_lease.acquire",
         MagicMock(side_effect=session_lease.LeaseConflict(
             session_lease.LeaseOwner(
-                provider, "session-a", "computelab-303", "remote"))),
+                provider, "session-a", "other-host", "remote", "%9", 42, "birth"))),
     )
 
     app._warn_missing_mode_binary = MagicMock(return_value=False)
     assert not app._launch_resume(session)
 
     app._launch.assert_not_called()
-    assert "computelab-303" in app._set_status.call_args.args[0]
-    assert app._set_status.call_args.args[1] == "error"
+    lookup.assert_not_called()
+    app._set_status.assert_called_with("Open on other-host", "error")
+    # Leave space for compact navigation and the status-right trailing cell.
+    _, width = app_mod._compact_tmux_status_left(
+        True, "Codex", app_mod.WorkspacePage.SIDEBAR, (None, None, None), 36,
+        layout_indicator="▣",
+    )
+    assert width + len(app._set_status.call_args.args[0]) + 1 <= 36

@@ -55,6 +55,13 @@ class LeaseOwner:
     def display_host(self) -> str:
         return self.host or "another host"
 
+    @property
+    def remote_host(self) -> str | None:
+        """A named peer for display only, never an SSH destination."""
+        if self.host in ("", "unknown-host", "another host", _bounded_host()):
+            return None
+        return self.host
+
 
 @dataclass(frozen=True)
 class HolderStartResult:
