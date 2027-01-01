@@ -585,6 +585,38 @@ def test_replacement_reenumerates_clients_inside_attach_lock(monkeypatch):
     assert detached == ["$4", "$4"]
 
 
+@pytest.mark.parametrize("windows,expected", [(False, 2.0), (True, 5.0)])
+def test_remote_startup_allows_windows_socket_settle_only_at_startup(
+    monkeypatch, windows, expected,
+):
+    if windows:
+        monkeypatch.setenv("RAILMUX_WINDOWS_RUNTIME", "msys2")
+    else:
+        monkeypatch.delenv("RAILMUX_WINDOWS_RUNTIME", raising=False)
+    timeouts = []
+
+    def run(argv, **kwargs):
+        timeouts.append(kwargs["timeout"])
+        if "new-session" in argv:
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+        return subprocess.CompletedProcess(argv, int("#{socket_path} #{pid}" in argv),
+                                           stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    recover = MagicMock(return_value=False)
+    monkeypatch.setattr(
+        fast_display_server.windows_tmux_lifecycle, "recover_abandoned_socket", recover,
+    )
+    with pytest.raises(fast_display_server.DisplayServerError, match="could not start"):
+        fast_display_server.serve("railmux", 80, 24, 30.0)
+    recover.assert_called_once()
+    assert timeouts == [expected, expected, expected]
+    with pytest.raises(fast_display_server.DisplayServerError, match="invalid session"):
+        fast_display_server.serve("railmux", 80, 24, 30.0, existing_session_only=True)
+    recover.assert_called_once()
+    assert timeouts[-2:] == [expected, 2.0]
+
+
 def test_server_starts_default_railmux_with_current_python(monkeypatch):
     identities = iter((None, "$7"))
     monkeypatch.setattr(
@@ -2227,6 +2259,41 @@ class _FakeScreen:
         }
     }
     mode = {2004 << 5, 1004 << 5}
+
+
+def test_live_row_reuse_matches_full_serialization_across_terminal_changes(monkeypatch):
+    from railmux import terminal_screen
+
+    producer = terminal_screen.ScreenProducer(60, 12)
+    reference = producer.pyte.Screen(60, 12)
+    stream = terminal_screen.HyperlinkTrackingStream(
+        reference, producer.pyte.ByteStream(reference),
+    )
+    serialize = MagicMock(wraps=terminal_screen._last_rendered_column)
+    monkeypatch.setattr(terminal_screen, "_last_rendered_column", serialize)
+
+    def apply(data, expected=None):
+        producer.feed(data)
+        stream.feed(data)
+        serialize.reset_mock()
+        producer.take_update()
+        if expected is not None:
+            assert serialize.call_count == expected
+        assert producer.delivered.rows == render_rows(reference)
+
+    apply(b"first\r\nsecond", 12)
+    apply(b"\033[4;10H", 0)
+    apply("中文 text".encode(), 1)
+    apply(b"\033[31m\033[2;1Hsecond", 1)
+    apply(b"\033]8;;https://example.org\007link\033]8;;\007", 1)
+    apply(b"\033[1;60He\033[2;1H")
+    apply("\u0301".encode(), 1)
+    apply(b"\033[2;7r\033[2S\033[?5h")
+    apply(b"\033[?5l\033[2J")
+    producer.resize(32, 6)
+    reference.resize(lines=6, columns=32)
+    apply(b"\033[1;1Hsmall", 6)
+    assert len(producer.screen._rendered_rows) == 6
 
 
 def test_server_renderer_preserves_wide_cells_and_filters_terminal_controls():

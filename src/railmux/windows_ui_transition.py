@@ -91,6 +91,8 @@ class TransitionOutcome:
 
 def diagnostic_status(
     environ: Mapping[str, str] | None = None,
+    *,
+    inspect_server: bool = True,
 ) -> dict[str, object]:
     """Return bounded managed-UI identity without paths, PIDs, or session IDs."""
     env = os.environ if environ is None else environ
@@ -110,6 +112,8 @@ def diagnostic_status(
             verification="effective",
         ),
     }
+    if not inspect_server:
+        return result
     try:
         target = tmux_server.discover_target(timeout=None)
     except tmux_server.TmuxServerError:

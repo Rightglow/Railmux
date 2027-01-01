@@ -92,6 +92,7 @@ class FakeTmux:
                 str(session["id"]) for session in self.sessions.values()),
             "list_window_user_options": self.list_window_user_options,
             "tmux_state_snapshot": self.tmux_state_snapshot,
+            "swap_and_snapshot": self.swap_and_snapshot,
             "run_command_queue": self.run_command_queue,
             "run_guarded_window_transaction": (
                 self.run_guarded_window_transaction),
@@ -319,6 +320,13 @@ class FakeTmux:
             ),
         )
 
+    def swap_and_snapshot(self, commands, names, *, guards=None):
+        if guards is not None:
+            tmux_ctl.run_guarded_window_transaction(guards, commands)
+        else:
+            tmux_ctl.run_command_queue(commands)
+        return self.tmux_state_snapshot(names)
+
     def run_command_queue(self, commands):
         self.command_batches.append(commands)
         for command in commands:
@@ -408,12 +416,25 @@ def test_reap_normal_provider_exit_clears_exact_swap_state(rig):
         fake.panes[state.agent_pane_id], dead=True)
     fake.dead_panes.add(state.agent_pane_id)
 
-    assert manager.reap_dead_display(workspace.primary) == "agent-a"
+    assert manager.reap_dead_display(workspace.primary) == ("agent-a", None)
 
     assert workspace.primary.swap_state is None
     assert workspace.primary.agent_tmux_name is None
     assert state.agent_pane_id not in fake.panes
     assert "agent-a" not in fake.sessions
+
+
+@pytest.mark.parametrize("available", [True, False])
+def test_failed_pane_lookup_does_not_discard_live_swap(rig, monkeypatch, available):
+    fake, workspace, manager = rig
+    assert manager.attach(workspace.primary, "agent-a").ok
+    state = workspace.primary.swap_state
+    fake.fast_enabled = available
+    monkeypatch.setattr(tmux_ctl, "pane_identity", lambda _: None)
+    assert manager.reap_dead_display(workspace.primary) is None
+    assert workspace.primary.swap_state is state
+    assert state.placeholder_pane_id in fake.panes
+    assert fake.window_options
 
 
 def test_reap_live_provider_preserves_swap_state(rig):

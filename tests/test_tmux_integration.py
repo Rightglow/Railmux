@@ -1632,8 +1632,9 @@ def test_real_exact_kill_refuses_reused_session_name(isolated_tmux):
     assert tmux_ctl.kill_session(holder.session_name)
 
 
+@pytest.mark.parametrize("status", [0, 1])
 def test_real_snapshot_and_exact_reap_treat_dead_pane_as_stopped(
-    isolated_tmux,
+    isolated_tmux, status,
 ):
     holder, reason = tmux_ctl.create_detached_holder("railmux-dead-provider")
     assert holder is not None, reason
@@ -1647,7 +1648,7 @@ def test_real_snapshot_and_exact_reap_treat_dead_pane_as_stopped(
     subprocess.run(
         [
             "tmux", "respawn-pane", "-k", "-t", holder.pane_id,
-            "sh -c 'exit 0'",
+            f"sh -c 'exit {status}'",
         ],
         check=True,
     )
@@ -1659,6 +1660,7 @@ def test_real_snapshot_and_exact_reap_treat_dead_pane_as_stopped(
     )
     dead = tmux_ctl.pane_identity(holder.pane_id)
     assert dead is not None and dead.dead
+    assert dead.exit_failure == ("status 1" if status else None)
 
     snapshot = tmux_ctl.server_snapshot()
     assert snapshot is not None
@@ -2185,6 +2187,65 @@ def test_real_tmux_single_sidebar_focus_clears_stale_target_format(isolated_tmux
             ],
             text=True,
         ).strip() == "fg=colour240"
+
+
+def test_cold_windows_proxy_binds_history_to_its_own_real_tmux_client(monkeypatch):
+    _require_tmux((3, 1), "client PID lookup")
+    root = Path(tempfile.mkdtemp(prefix="rx-cold-", dir="/tmp"))
+    monkeypatch.setenv("TMUX_TMPDIR", str(root))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(root))
+    monkeypatch.setenv(tmux_server.SOCKET_LABEL_ENV, f"rx-cold-{os.getpid()}")
+    monkeypatch.delenv("TMUX", raising=False)
+    monkeypatch.delenv("TMUX_PANE", raising=False)
+    env = tmux_server.exec_environment()
+    env.update(TERM="xterm-256color", WT_SESSION="test")
+    monkeypatch.setattr(
+        "railmux.provider_paths.running_in_managed_windows_wrapper", lambda: True)
+    monkeypatch.setattr(
+        windows_attach_relay, "running_in_managed_windows_wrapper", lambda _env: True)
+    master, slave = pty.openpty()
+    bound = []
+    client = windows_attach_relay.LocalPtyClient
+    original = client.bind_session
+    started = time.monotonic()
+
+    def bind(proxy, session):
+        assert proxy._session_id is None
+        original(proxy, session)
+        worker = proxy._history_worker
+        assert worker is not None and proxy._history.prefetch_pending_id is not None
+        original(proxy, "$999")
+        assert proxy._history_worker is worker and proxy._session_id == session
+        bound.append(session)
+        os.write(master, b"\x02d")
+
+    def pump(proxy, timeout, real_pump=client.pump):
+        if time.monotonic() - started > 5:
+            proxy.terminate()
+            pytest.fail("cold PTY did not bind and detach")
+        real_pump(proxy, timeout)
+
+    monkeypatch.setattr(client, "bind_session", bind)
+    monkeypatch.setattr(client, "pump", pump)
+    try:
+        assert tmux_server.discover_target() is None
+        with monkeypatch.context() as m:
+            tty = SimpleNamespace(isatty=lambda: True, fileno=lambda: slave)
+            m.setattr(sys, "stdin", tty)
+            m.setattr(sys, "stdout", tty)
+            assert cli._run_tmux_client_with_watchdog(
+                tmux_server.tmux_argv(
+                    "-f", "/dev/null", "new-session", "-A", "-s", "railmux", "sleep 30",
+                ), env,
+            ) == 0
+        target = tmux_server.discover_target()
+        assert target is not None
+        assert bound == [tmux_server.target_session_id(target, "railmux")]
+    finally:
+        os.close(master)
+        os.close(slave)
+        subprocess.run(tmux_server.tmux_argv("kill-server"), capture_output=True)
+        shutil.rmtree(root, ignore_errors=True)
 
 
 def test_real_private_tmux_client_applies_runtime_pty_resize(isolated_tmux):
@@ -2837,7 +2898,7 @@ def test_real_compact_parking_keeps_hidden_provider_geometry_stable(
 
 
 def test_real_fast_swap_switch_reuses_placeholder_and_commits_markers(
-    isolated_tmux,
+    isolated_tmux, monkeypatch,
 ):
     _require_tmux((3, 1), "guarded fast swap transaction")
     display_session, sidebar_pane, _socket_path = isolated_tmux
@@ -2863,9 +2924,20 @@ def test_real_fast_swap_switch_reuses_placeholder_and_commits_markers(
         assert first_state is not None
         placeholder = first_state.placeholder_pane_id
 
-        second = manager.attach(workspace.primary, "fast-switch-b")
+        clients = []
+        original = subprocess.Popen
+
+        def launch(argv, *args, **kwargs):
+            if argv[0] == "tmux":
+                clients.append(argv[1])
+            return original(argv, *args, **kwargs)
+
+        with monkeypatch.context() as m:
+            m.setattr(subprocess, "Popen", launch)
+            second = manager.attach(workspace.primary, "fast-switch-b")
 
         assert second.ok and second.display_stable
+        assert len(clients) <= 4, clients
         state = workspace.primary.swap_state
         assert state is not None and state.phase == "displayed"
         assert state.placeholder_pane_id == placeholder

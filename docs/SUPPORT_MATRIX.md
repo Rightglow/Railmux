@@ -87,7 +87,7 @@ product capability.
 | P05 | Start a new session and resume an existing session | Supported | Supported | Starting, resuming, previewing, and switching never rewrite provider history; confirmed P09 deletion is the explicit exception. Shared provider roots use fail-closed per-session leases for both Claude Code and Codex so two hosts cannot resume one conversation concurrently. Codex repair intent stays stable across asynchronous holder startup. A just-created managed-Windows pane waits briefly for one stable native process-birth identity and gives the helper a bounded cold-start window; replacement, ambiguity, or timeout still refuses launch. |
 | P06 | Live open on click/Enter; live scrolling on wheel; canonical history on Space or Preview | Supported | Supported | POSIX/WSL direct wheel input remains tmux/provider-native. Native Windows and `railmux ssh` share bounded per-pane scrolling, preserve local wheel distance while coalescing paints, use one row per POSIX/macOS tick and a three-row step on managed Windows, and normally use styled raw pane capture. Only an exact open Codex child with a newer provider-emitted rollback count may mark that managed history generation canonical; ordinary continuation/compaction and released heuristic markers remain raw. |
 | P07 | Session Info, rename, star, and copy title | Supported | Supported | Rename and favorites are Railmux metadata; copy depends on clipboard capability. |
-| P08 | Kill or normally exit a live provider while retaining history | Supported | Supported | Revalidates immutable tmux/provider identity before mutation. A dead `remain-on-exit` pane is diagnostic residue, not a live provider, and is removed only by exact pane identity. |
+| P08 | Kill or normally exit a live provider while retaining history | Supported | Supported | Revalidates immutable tmux/provider identity before mutation. A dead `remain-on-exit` pane is diagnostic residue, not a live provider, and is removed only by exact pane identity. Check that a failed lookup leaves live swaps intact and a nonzero exit in a swapped pane shows recovery guidance when tmux supplies the status. |
 | P09 | Delete stopped provider history with confirmation | Supported | Supported | Unknown or changed live identity, a remote lease, or unavailable shared locking fails closed; confirmed cleanup runs in one background transaction with durable status-right progress. |
 | P10 | Activity, blocked, attention, live, remote-owner, and unresolved status | Supported | Supported | Liveness, activity, and attention remain separate states. Check provisional Codex entries show Checking and the cold scan shows file progress without exposing partial sessions. Confirm failed attaches preserve unread results. `running on HOST` is shared-storage ownership, not a locally attachable Running entry. Normal provider exit removes Running before lease/status validation rather than showing a missing-identity warning. |
 | P11 | Per-provider Projects, Sessions, and Running filters | Supported | Supported | Current filters and selection survive soft restart. |
@@ -252,7 +252,9 @@ must remain covered when the adapter, shared UI, or terminal behavior changes.
    Up/Down, function keys, tmux prefix sequences, and terminal cleanup.
 7. Validate resize/reflow, SGR mouse press/release/wheel/drag/hover,
    double-click, status clicks, context menus, local history routing, semantic
-   URL/path clicks, and selection copy against the POSIX baseline.
+   URL/path clicks, and selection copy against the POSIX baseline. Check both
+   a cold launch with no existing tmux server and a reattach. Switch between
+   two live panes with one scrolled back and confirm its reading position.
 8. Define clipboard, browser, and separate-terminal bridges for each runtime;
    keep bounded OSC 52 as a policy-dependent fallback and quote remote SSH/Vim
    commands without `shell=True` or command-string interpolation.

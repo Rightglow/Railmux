@@ -1374,7 +1374,7 @@ class LocalPtyClient:
         self._selector.register(stdin_fd, selectors.EVENT_READ, "terminal")
         self._size = _terminal_size(stdin_fd)
         self._renderer = _SemanticTerminalRenderer(stdout_fd, *self._size)
-        self._session_id = session_id
+        self._session_id: str | None = None
         self._input_decoder = TerminalInputDecoder()
         self._selection = LocalTextSelection()
         self._passthrough_left_gesture = False
@@ -1429,24 +1429,32 @@ class LocalPtyClient:
         self._pty_burst_bytes = 0
         self._interactive_scroll_until = 0.0
         if session_id is not None:
-            import pyte
+            self.bind_session(session_id)
 
-            from railmux.fast_display_server import (
-                capture_history_batch,
-                capture_history_snapshot,
-            )
+    def bind_session(self, session_id: str) -> None:
+        """Enable pane-aware input once the launching client has a session."""
+        if self._closed or self._session_id is not None:
+            return
+        import pyte
 
-            self._history_worker = HistoryCaptureWorker(
-                pyte,
-                capture_snapshot=capture_history_snapshot,
-                capture_batch=capture_history_batch,
-            )
-            self._selector.register(
-                self._history_worker.read_fd,
-                selectors.EVENT_READ,
-                "history",
-            )
-            self._request_history_prefetch(started, force=True)
+        from railmux.fast_display_server import (
+            capture_history_batch,
+            capture_history_snapshot,
+        )
+
+        worker = HistoryCaptureWorker(
+            pyte,
+            capture_snapshot=capture_history_snapshot,
+            capture_batch=capture_history_batch,
+        )
+        try:
+            self._selector.register(worker.read_fd, selectors.EVENT_READ, "history")
+        except BaseException:
+            worker.close()
+            raise
+        self._session_id = session_id
+        self._history_worker = worker
+        self._request_history_prefetch(force=True)
 
     def _ensure_path_worker(self):
         worker = getattr(self, "_path_worker", None)
@@ -1506,11 +1514,22 @@ class LocalPtyClient:
     ) -> None:
         if isinstance(result, HistoryBatch):
             pending_id = self._history.prefetch_pending_id
+            if result.request_id != pending_id:
+                return
+            switching = self._history.switch_deadline is not None
             action = self._history.accept_prefetch(result)
             self._history_prefetch.accepted(result.request_id, pending_id)
             routes = self._history.visible_routes
             self._routes_checked_at = time.monotonic()
             self._routes_force_refresh = False
+            # A confirmed destination has already held its first frame for
+            # history. Avoid a second quiet-period wait on a drained PTY.
+            if (
+                switching and self._history.switch_deadline is None
+                and not self._pty_backlog_pending and self._renderer.writer.idle
+                and not self._renderer.producer.synchronized_update_active
+            ):
+                self._leave_pty_catchup(self._routes_checked_at)
         else:
             action = self._history.accept(result)
             routes = self._history.visible_routes
@@ -1965,6 +1984,7 @@ class LocalPtyClient:
                 self._history.invalidate_for_key()
             if may_change_routes:
                 self._routes_force_refresh = True
+                self._next_history_prefetch = 0.0
             self._write_provider_input(part)
             return
         screen = self._renderer.screen

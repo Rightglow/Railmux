@@ -721,8 +721,7 @@ class AgentDisplayTransport:
         )
         # The coherent postcondition is authoritative even if the client loses
         # its final acknowledgement after tmux completed the atomic pane move.
-        tmux_ctl.run_command_queue(return_commands)
-        after_home = tmux_ctl.tmux_state_snapshot(marker_names)
+        after_home = tmux_ctl.swap_and_snapshot(return_commands, marker_names)
         if after_home is None or not _snapshot_verified_home(after_home, old):
             if (
                 after_home is not None
@@ -797,14 +796,14 @@ class AgentDisplayTransport:
                 "-t", prepared.placeholder_pane_id,
             ),
         )
-        tmux_ctl.run_guarded_window_transaction(
-            (
+        after_switch = tmux_ctl.swap_and_snapshot(
+            switch_commands,
+            marker_names,
+            guards=(
                 (old.home_window_id, marker, old.transaction_id),
                 (old.display_window_id, marker, old.transaction_id),
             ),
-            switch_commands,
         )
-        after_switch = tmux_ctl.tmux_state_snapshot(marker_names)
         if (
             after_switch is None
             or not _snapshot_verified_displayed(after_switch, prepared)
@@ -1301,16 +1300,25 @@ class AgentDisplayTransport:
             if identity is not None and not identity.dead else None
         )
 
-    def reap_dead_display(self, slot: AgentSlot) -> str | None:
+    def reap_dead_display(self, slot: AgentSlot) -> tuple[str, str | None] | None:
+        """Return the removed agent and any tmux-reported exit failure."""
         state = slot.swap_state
         if state is None:
             return None
         real = tmux_ctl.pane_identity(state.agent_pane_id)
-        if real is not None and not real.dead:
-            return None
-        if real is not None and not tmux_ctl.kill_pane_identity(real):
-            # Keep the journal and model intact when the exact dead pane could
-            # not be removed. Recovery remains marker-authorized on a retry.
+        if real is None:
+            # A failed lookup alone must never tear down a live swap.
+            snapshot = tmux_ctl.tmux_state_snapshot()
+            if snapshot is None or any(
+                p.pane_id == state.agent_pane_id for p in snapshot.panes
+            ):
+                return None
+        elif (
+            not real.dead or real.pane_id != state.agent_pane_id
+            or real.window_id != state.display_window_id
+            or real.pane_pid not in (0, state.agent_pane_pid)
+            or not tmux_ctl.kill_pane_identity(real)
+        ):
             return None
         topology = tmux_ctl.session_topology(state.agent_tmux_name)
         if (topology is not None and topology.single_live_pane is not None
@@ -1321,7 +1329,7 @@ class AgentDisplayTransport:
         agent = state.agent_tmux_name
         slot.clear_display()
         self._drop_keeper_if_idle()
-        return agent
+        return agent, real.exit_failure if real else None
 
     def fallback_for_external_client(
         self, slot: AgentSlot,

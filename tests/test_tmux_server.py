@@ -364,6 +364,19 @@ def test_scoped_target_environment_restores_the_caller(monkeypatch):
     assert tmux_server.os.environ["TMUX_PANE"] == "%4"
 
 
+def test_session_discovery_pins_the_attached_client_and_server(monkeypatch):
+    target = tmux_server.TmuxServerTarget("/tmp/private", 44)
+
+    def clients(argv, **kwargs):
+        assert argv[:4] == ["tmux", "-S", target.socket_path, "list-clients"]
+        return "44 12 $1 railmux\n55 13 $3 railmux\n44 14 $4 other\n"
+
+    monkeypatch.setattr(subprocess, "check_output", clients)
+    assert tmux_server.target_session_id(target, "railmux", client_pid=12) == "$1"
+    for pid in (13, 14, 15):
+        assert tmux_server.target_session_id(target, "railmux", client_pid=pid) is None
+
+
 def test_runtime_environment_sync_targets_only_the_proven_server(monkeypatch):
     target = tmux_server.TmuxServerTarget("/tmp/private", 44)
     calls = []
@@ -379,11 +392,14 @@ def test_runtime_environment_sync_targets_only_the_proven_server(monkeypatch):
         {"PATH": "/opt/tmux/bin:/usr/bin", "LANG": "C.UTF-8"},
     )
 
+    assert len(calls) == 1
     assert calls[0][0] == [
         "tmux", "-S", "/tmp/private", "set-environment", "-g",
-        "-u", "LC_ALL",
+        "-u", "LC_ALL", ";", "set-environment", "-g", "-u", "LC_CTYPE",
+        ";", "set-environment", "-g", "LANG", "C.UTF-8",
     ]
-    assert all(call[0][1:3] == ["-S", "/tmp/private"] for call in calls)
+    assert not tmux_server.sync_server_environment(target, {"LANG": "invalid;"})
+    assert len(calls) == 1
 
 
 def test_legacy_discovery_uses_default_label_without_relaxing_socket_label(

@@ -726,14 +726,23 @@ def test_running_lease_failure_stays_visible_on_its_row(
     app._codex_real_pane_identity = MagicMock(return_value=None)
     app._set_status = MagicMock()
 
+    clock = MagicMock(return_value=1.0)
+    monkeypatch.setattr(app_mod.time, "monotonic", clock)
+    assert not app._ensure_running_session_lease(running, session)
+    app._record_session_lease_result(running, False)
+    app._set_status.assert_not_called()
+    assert not running.lease_session_ids
+
+    clock.return_value = 2.1
     assert not app._ensure_running_session_lease(running, session)
     app._record_session_lease_result(running, False)
     row = _RunningRow(RunningEntry(
         running.tmux_name, running.label,
         lease_warning=running.lease_warning))
 
-    assert running.lease_warning == "exact provider pane identity is unavailable"
-    assert "⚠ exact provider pane identity is unavailable" in (
+    assert "Cannot verify agent pane" in app._set_status.call_args.args[0]
+    assert "Cross-host" not in app._set_status.call_args.args[0]
+    assert "⚠ Cannot verify agent pane" in (
         row.render((96,)).text[0].decode())
 
 

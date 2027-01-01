@@ -12,6 +12,13 @@ from railmux.windows_bootstrap import main
 from railmux.windows_msys2 import MSYS2_RUNTIME_ID, Msys2Runtime
 
 
+def test_msys_version_probe_skips_interactive_cli_import(monkeypatch, capsys):
+    monkeypatch.setitem(sys.modules, "railmux.cli", None)
+    monkeypatch.setattr(sys, "argv", ["railmux", "--version"])
+    assert entrypoint_main(platform_name="posix") == 0
+    assert capsys.readouterr().out == f"railmux {__version__}\n"
+
+
 def test_windows_version_does_not_probe_or_install(capsys):
     finder = MagicMock(side_effect=AssertionError("runtime probe was unexpected"))
 

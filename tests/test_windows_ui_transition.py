@@ -75,7 +75,9 @@ def _validated_tree(monkeypatch, tmp_path: Path) -> Path:
 def test_diagnostic_status_reports_effective_tmux_visual_fidelity(monkeypatch):
     monkeypatch.setattr(transition, "_base_identity", lambda _runtime: CONTENT)
     monkeypatch.setattr(transition.tmux_ctl, "tmux_version", lambda: (3, 6))
-    monkeypatch.setattr(transition.tmux_server, "discover_target", lambda **_kw: None)
+    calls = []
+    monkeypatch.setattr(
+        transition.tmux_server, "discover_target", lambda **kw: calls.append(kw))
 
     status = transition.diagnostic_status({
         "RAILMUX_MSYS2_RUNTIME_ID": RUNTIME,
@@ -92,6 +94,11 @@ def test_diagnostic_status_reports_effective_tmux_visual_fidelity(monkeypatch):
         "windows_visual_fidelity_recommended": "3.7",
     }
     assert status["legacy_runtime"]["status"] == "not_reported"
+    assert len(calls) == 1
+    offline = transition.diagnostic_status({}, inspect_server=False)
+    assert len(calls) == 1
+    assert offline["running_ui_version"] is None
+    assert offline["tmux_capability"] == status["tmux_capability"]
 
 
 def test_diagnostic_status_accepts_only_bounded_native_legacy_snapshot(monkeypatch):

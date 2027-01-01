@@ -514,7 +514,7 @@ def test_reaped_active_swap_slot_clears_sidebar_selection():
     def reap(slot):
         if slot is workspace.primary:
             slot.clear_display()
-            return "cc-primary"
+            return "cc-primary", None
         return None
 
     transport.reap_dead_display.side_effect = reap

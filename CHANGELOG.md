@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0.dev3] - 2027-01-01
+
+### Fixed
+
+- Keep a displayed agent attached when a single tmux lookup fails. A brief
+  gap during exit no longer produces a misleading cross-host warning.
+- When tmux reports an abnormal exit in a swapped pane, show the exit status
+  and where to reopen the conversation. Normal exits stay quiet.
+
+- Enable Local history, selection and path clicks on the first Windows
+  Terminal launch, including when that launch creates the tmux server.
+- Give a Windows SSH host the same time as a local launch to recognize an
+  abandoned tmux socket. Windows diagnostics avoid repeating a timed-out probe.
+
+### Changed
+
+- Reduce startup and session-switch overhead by batching tmux operations.
+  Windows Terminal can show a confirmed switch without a second settling delay.
+- Reuse unchanged terminal rows on Windows and SSH for faster incremental updates.
+
 ## [0.6.0.dev2] - 2026-12-22
 
 ### Fixed

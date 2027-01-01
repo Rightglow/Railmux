@@ -2006,15 +2006,19 @@ def test_local_proxy_presents_session_switch_with_restored_history_in_one_paint(
             renderer.surface.paint.assert_not_called()
             assert client._history.prefetch_pending_id is None
 
-            child_socket.sendall(b"\033[1;1H\033[2K" + live)
+            child_socket.sendall(b"\033[1;1H\033[2K" + live + b" " * 1200)
             client.pump(0.0)
             renderer.surface.paint.assert_not_called()
             request_id = client._history.prefetch_pending_id
             assert request_id is not None
+            assert client._pty_catchup_active
+            client._accept_history_result(HistoryBatch(request_id - 1, ()))
+            assert client._pty_catchup_active and client._history.switch_deadline is not None
 
             client._accept_history_result(HistoryBatch(request_id, (
                 replace(destination, request_id=request_id),
             )))
+            assert not client._pty_catchup_active
             renderer._next_frame = 0.0
             client.pump(0.0)
             renderer.surface.paint.assert_called_once()

@@ -349,6 +349,22 @@ def test_tmux_state_snapshot_captures_grouped_sessions_and_markers(monkeypatch):
         "@1", "@railmux_swap_primary") == marker
 
 
+def test_swap_snapshot_retries_only_the_read_if_acknowledgement_is_lost(monkeypatch):
+    query = MagicMock(side_effect=[
+        subprocess.CalledProcessError(1, "tmux"),
+        b"outer\t$1\t1\t@1\t%1\t101\t0\t40\t30\t\n",
+    ])
+    monkeypatch.setattr(subprocess, "check_output", query)
+    move = ("swap-pane", "-d", "-s", "%1", "-t", "%2")
+    snapshot = tmux_ctl.swap_and_snapshot((move,), ("@railmux_swap_primary",))
+    assert snapshot.pane("%1").window_id == "@1"
+    mutation, retry = [call.args[0] for call in query.call_args_list]
+    assert mutation == ["tmux", *move, ";", *retry[1:]]
+    assert retry[1:3] == ["list-panes", "-a"]
+    assert tmux_ctl.swap_and_snapshot((move,), (), guards=()) is None
+    assert query.call_count == 2
+
+
 def test_detached_single_pane_start_command_rejects_attached_session(
         monkeypatch):
     pane = tmux_ctl.PaneIdentity(
@@ -1756,9 +1772,11 @@ def test_new_detached_session_hides_inner_status_bar():
 
     argvs = [c.args[0] for c in call.call_args_list]
     assert ["tmux", "new-session", "-d", "-s", "cc-abc", "claude --resume"] in argvs
-    assert ["tmux", "set-option", "-t", "cc-abc", "mouse", "on"] in argvs
-    assert ["tmux", "set-option", "-t", "cc-abc", "set-clipboard", "on"] in argvs
-    assert ["tmux", "set-option", "-t", "cc-abc", "status", "off"] in argvs
+    assert argvs[1:] == [[
+        "tmux", "set-option", "-t", "cc-abc", "mouse", "on", ";",
+        "set-option", "-t", "cc-abc", "set-clipboard", "on", ";",
+        "set-option", "-t", "cc-abc", "status", "off",
+    ]]
 
 
 def test_new_detached_session_starts_at_the_final_agent_geometry():

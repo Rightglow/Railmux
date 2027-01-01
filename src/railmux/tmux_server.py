@@ -202,6 +202,15 @@ def current_target(
     return TmuxServerTarget(fields[0], server_pid)
 
 
+def startup_timeout(env: Mapping[str, str] | None = None) -> float:
+    """Allow MSYS2 time to classify a stale socket on lookup and creation."""
+    from railmux.provider_paths import running_in_windows_wrapper
+
+    if running_in_windows_wrapper(os.environ if env is None else env):
+        return _WINDOWS_DISCOVERY_TIMEOUT
+    return _DEFAULT_DISCOVERY_TIMEOUT
+
+
 def discover_target(
     *,
     timeout: float | None = None,
@@ -215,14 +224,7 @@ def discover_target(
     explicit watchdog probes retain their caller-selected bounds.
     """
     if timeout is None:
-        from railmux.provider_paths import running_in_windows_wrapper
-
-        source = os.environ if env is None else env
-        timeout = (
-            _WINDOWS_DISCOVERY_TIMEOUT
-            if running_in_windows_wrapper(source)
-            else _DEFAULT_DISCOVERY_TIMEOUT
-        )
+        timeout = startup_timeout(env)
     return _discover_label_target(socket_label(env), timeout=timeout, env=env)
 
 
@@ -284,15 +286,22 @@ def target_session_id(
     session_name: str,
     *,
     timeout: float = 0.5,
+    client_pid: int | None = None,
 ) -> str | None:
-    """Resolve one exact session name to its immutable ID on *target*."""
+    """Resolve an exact session, optionally requiring our client to be attached."""
     if not session_name or "\t" in session_name or "\n" in session_name:
         return None
+    if client_pid is not None and client_pid <= 0:
+        return None
+    command = "list-sessions" if client_pid is None else "list-clients"
+    prefix = "#{pid} " if client_pid is None else "#{pid} #{client_pid} "
+    expected = f"{target.server_pid} "
+    if client_pid is not None:
+        expected += f"{client_pid} "
     try:
         output = subprocess.check_output(
             target_argv(
-                target, "list-sessions", "-F",
-                "#{pid} #{session_id} #{session_name}",
+                target, command, "-F", prefix + "#{session_id} #{session_name}",
             ),
             stderr=subprocess.DEVNULL,
             text=True,
@@ -302,15 +311,10 @@ def target_session_id(
         return None
     matches: list[str] = []
     for line in output.splitlines():
-        fields = line.split(" ", 2)
-        if (
-            len(fields) != 3
-            or fields[0] != str(target.server_pid)
-            or fields[2] != session_name
-        ):
+        if not line.startswith(expected):
             continue
-        session_id = fields[1]
-        if session_id.startswith("$") and session_id[1:].isdigit():
+        session_id, _, name = line[len(expected):].partition(" ")
+        if name == session_name and session_id.startswith("$") and session_id[1:].isdigit():
             matches.append(session_id)
     return matches[0] if len(matches) == 1 else None
 
@@ -696,23 +700,29 @@ def sync_server_environment(
     future panes and tmux run-shell helpers on Railmux's dedicated server.
     """
     source = os.environ if env is None else env
+    argv = target_argv(target)
     for name in ("LC_ALL", "LC_CTYPE", "LANG"):
         value = source.get(name)
-        argv = target_argv(target, "set-environment", "-g")
+        if name != "LC_ALL":
+            argv.append(";")
+        argv.extend(["set-environment", "-g"])
         if value is None:
             argv.extend(["-u", name])
+        elif value.endswith(";"):
+            # tmux interprets a trailing semicolon as a command separator.
+            return False
         else:
             argv.extend([name, value])
-        try:
-            subprocess.run(
-                argv,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=timeout,
-                check=True,
-            )
-        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
-            return False
+    try:
+        subprocess.run(
+            argv,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=timeout,
+            check=True,
+        )
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        return False
     return True
 
 

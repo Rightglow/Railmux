@@ -161,6 +161,7 @@ _SESSION_LEASE_PROBE_TTL_S = 2.0
 _LeaseProbeKey = tuple[Path, str, tuple[str, ...]]
 _LeaseProbeResults = dict[_LeaseProbeKey, tuple[float, Optional[session_lease.LeaseOwner]]]
 _SESSION_LEASE_REPAIR_WARN_S = 8.0
+_PANE_UNVERIFIED = "Cannot verify agent pane. Session lock unconfirmed."
 _SYNC_OUTPUT_BEGIN = "\x1b[?2026h"
 _SYNC_OUTPUT_END = "\x1b[?2026l"
 
@@ -631,6 +632,7 @@ class _Running:
     lease_warning: str | None = None
     codex_wait_probe: tuple[str, float, bool] | None = None
     lease_recheck_at: float = 0.0
+    lease_identity_missing_since: float | None = None
     lease_repair_thread: threading.Thread | None = None
     lease_repair_started_at: float | None = None
     # A repair worker publishes only a privacy-safe outcome.  Missing aliases
@@ -5056,9 +5058,17 @@ class App:
         """Reap dead swap displays and clear the active sidebar selection."""
         dead_agents: set[str] = set()
         for slot in self._agent_workspace().slots:
-            agent = transport.reap_dead_display(slot)
-            if agent is None:
+            reaped = transport.reap_dead_display(slot)
+            if reaped is None:
                 continue
+            agent, failure = reaped
+            if failure:
+                running = self._by_tmux(agent)
+                provider = running.session_type.capitalize() if running else "Agent"
+                self._set_status(
+                    f"{provider} exited ({failure}). Reopen from Sessions.",
+                    "error",
+                )
             dead_agents.add(agent)
             # The transport clears the slot before reconciliation. Paint the
             # shared sidebar state here because a single layout then has no
@@ -10822,11 +10832,14 @@ class App:
         elif (running.lease_warning is not None
               and warnings.get(running.tmux_name) != running.lease_warning):
             warnings[running.tmux_name] = running.lease_warning
-            self._set_status(
-                f"Cross-host lease warning for {running.label}: "
-                f"{running.lease_warning}",
-                "error",
-            )
+            if running.lease_warning == _PANE_UNVERIFIED:
+                self._set_status(f"{_PANE_UNVERIFIED} {running.label}", "error")
+            else:
+                self._set_status(
+                    f"Cross-host lease warning for {running.label}: "
+                    f"{running.lease_warning}",
+                    "error",
+                )
         self._session_lease_warnings = warnings
 
     def _ensure_running_session_lease(
@@ -10894,7 +10907,16 @@ class App:
 
         identity = self._codex_real_pane_identity(running)
         if identity is None:
-            return finish("exact provider pane identity is unavailable")
+            # A provider can exit between the liveness snapshot and this
+            # probe. Allow the next refresh to reap it without claiming a
+            # successful lease or concealing a previously reported conflict.
+            if running.lease_identity_missing_since is None:
+                running.lease_identity_missing_since = now
+            if now - running.lease_identity_missing_since < 1.0:
+                running.lease_recheck_at = now
+                return False
+            return finish(_PANE_UNVERIFIED)
+        running.lease_identity_missing_since = None
         repair = running.lease_repair_thread
         if repair is not None and repair.is_alive():
             # The parent claim is exclusive during this short handoff, but it

@@ -369,7 +369,9 @@ def collect_doctor_snapshot(
     if running_in_windows_wrapper(env):
         from railmux.windows_ui_transition import diagnostic_status
 
-        managed_windows = ManagedWindowsDiagnostic(**diagnostic_status(env))
+        managed_windows = ManagedWindowsDiagnostic(**diagnostic_status(
+            env, inspect_server=dedicated_tmux.status == "healthy",
+        ))
     return DoctorSnapshot(
         schema_version=DOCTOR_SCHEMA_VERSION,
         railmux_version=__version__,
@@ -556,6 +558,12 @@ def render_doctor_text(snapshot: DoctorSnapshot) -> str:
         f"Preferred agent display: {snapshot.preferred_agent_display}",
     ]
     if snapshot.managed_windows is not None:
+        if snapshot.dedicated_tmux.status == "unresponsive":
+            lines.append(
+                "Windows tmux timed out. Run 'railmux runtime status --verify' "
+                "in PowerShell and retry 'railmux'. Keep existing sockets and "
+                "provider locks intact."
+            )
         managed = snapshot.managed_windows
         capability = managed.tmux_capability
         fidelity = capability.get("windows_visual_fidelity") or "unknown"

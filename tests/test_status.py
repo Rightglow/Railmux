@@ -598,11 +598,11 @@ def test_refresh_snapshot_prunes_dead_targets(app, monkeypatch):
     assert killed == ["%9"]
 
 
-@pytest.mark.parametrize("session_type", ("claude", "codex"))
-def test_refresh_reaps_normal_provider_exit_before_lease_validation(
-    app, monkeypatch, session_type,
+@pytest.mark.parametrize("session_type,failure", (("claude", None), ("codex", "status 1")))
+def test_refresh_reaps_provider_exit_before_lease_validation(
+    app, monkeypatch, session_type, failure,
 ):
-    """A clean /exit is removal, not a missing-identity lease warning."""
+    """Clean exits are quiet and an abnormal exit keeps the recovery hint."""
     a, _Running = app
     a._running[_UID] = _Running(
         key=_UID, tmux_name="cc-exited", label="project/session",
@@ -613,8 +613,10 @@ def test_refresh_reaps_normal_provider_exit_before_lease_validation(
     monkeypatch.setattr(
         transport,
         "reap_dead_display",
-        lambda slot: "cc-exited" if slot is primary else None,
+        lambda slot: ("cc-exited", failure) if slot is primary else None,
     )
+    status = MagicMock()
+    monkeypatch.setattr(a, "_set_status", status)
     lease = MagicMock()
     monkeypatch.setattr(a, "_ensure_running_session_lease", lease)
 
@@ -622,6 +624,10 @@ def test_refresh_reaps_normal_provider_exit_before_lease_validation(
 
     assert _UID not in a._running
     lease.assert_not_called()
+    if failure:
+        status.assert_any_call("Codex exited (status 1). Reopen from Sessions.", "error")
+    else:
+        status.assert_not_called()
 
 
 def test_refresh_falls_back_when_snapshot_is_unavailable(app, monkeypatch):

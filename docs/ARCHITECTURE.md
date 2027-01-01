@@ -134,6 +134,18 @@ diagnostic category. POSIX launches never enter this fallback.
 
 ### Windows terminal capabilities and stale-socket recovery
 
+The initial managed Windows launch and SSH startup on a Windows host use a
+five-second allowance for tmux to recognize a stale socket. Only an ordinary
+default launch may apply the existing empty-server exit proof. SSH preflight,
+replacement and existing-only requests never clean up sockets. Doctor skips
+the UI lookup when its dedicated server probe failed.
+
+When the Windows Terminal proxy starts before the workspace exists, its
+background probe matches the server PID, direct PTY client PID and exact
+session name in one client listing. The event loop binds the resulting
+immutable session ID once and starts the same history worker used on reattach.
+No pane-aware action is routed before that binding.
+
 Supported Windows Terminal 1.24.10621+ builds expose an opaque `WT_SESSION`
 marker but keep the generic `xterm-256color` terminal name, so tmux cannot
 infer synchronized-output support from `TERM`. Managed clients add tmux's
@@ -153,6 +165,11 @@ chunk onto the physical terminal. Each drain has independent time and byte
 bounds so terminal input is considered first on the next pump. Default trailing
 blank cells are omitted from a row that the physical painter has already
 cleared; styled blanks remain visible and authoritative.
+The Windows and SSH live screen models retain one serialized sample per row.
+Reuse requires equality of both the sparse immutable cells and the default
+cell, including style and hyperlink state. Resize or reset discards the old
+geometry. Delivery still compares against the last committed frame.
+
 Initial attach and resize begin a bounded catch-up transaction. A later
 screen-sized output burst enters the same state, so the short empty reads
 between complete provider frames do not turn a resume replay into visible
@@ -161,6 +178,8 @@ short quiet interval; a separate, longer staleness ceiling still publishes
 periodic latest-state frames when a producer never settles. Any terminal input
 leaves catch-up immediately and a later large burst must earn it again, so
 ordinary Working ticks and interactive feedback retain their normal cadence.
+After a held switch confirms the destination, a drained PTY with an idle
+writer and no open synchronized frame can publish without another quiet wait.
 Clipboard ownership follows the same latest-state rule while physical output
 is busy.
 Physical Windows Terminal writes run through one ordered, single-flight worker.
@@ -1690,7 +1709,13 @@ the exited slot as the branded empty surface and keeps the other slot in place.
 Tmux
 `remain-on-exit` is diagnostic retention, not liveness: a server snapshot
 excludes dead panes and dead-only sessions, and swap recovery kills a dead pane
-only after its full immutable identity still matches. Running and its lease
+only after its full immutable identity still matches. A failed targeted lookup
+requires a separate server-wide snapshot proving absence before swap cleanup.
+An abnormal exit can publish a numeric tmux status or signal without reading
+the pane contents. A missing identity during lease revalidation remains
+unprotected while the next refresh checks for exit. After one second of
+uncertainty, report the local verification failure separately from a confirmed
+lease conflict. Running and its lease
 warning disappear before the subsequent status pass; provider histories are
 not changed. This path is provider-neutral and covers normal Codex, Claude Code,
 and shell-level exits on POSIX and managed Windows.
@@ -1744,7 +1769,9 @@ same phases on tmux 3.1 or newer. One server-wide snapshot must contain the
 session, pane, window, client-count, keeper, and marker identities used by the
 decision; the old pane is journaled and verified at home before a guarded
 marker handoff can move the new pane, and the new pane is verified before its
-marker becomes `displayed`. Guarded mutation compares the still-current
+marker becomes `displayed`. Each move queues its readback in the same tmux
+client. If the result is lost or malformed, only the read is retried.
+Guarded mutation compares the still-current
 transaction IDs and never clears a concurrently replaced marker. A changed
 target topology falls back only after the old provider is proven safe at home;
 an ambiguous post-move state retains recovery metadata and fails closed. Older

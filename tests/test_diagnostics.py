@@ -9,6 +9,7 @@ from railmux.diagnostics import (
     _dedicated_tmux_diagnostic,
     _tool_diagnostic,
     collect_doctor_snapshot,
+    render_doctor_text,
     run_doctor,
 )
 from railmux.ssh_display_diagnostics import (
@@ -59,6 +60,33 @@ def test_windows_doctor_allows_stale_socket_settle_without_changing_posix(
     assert _dedicated_tmux_diagnostic(posix_env).status == "not_running"
     assert _dedicated_tmux_diagnostic(windows_env).status == "not_running"
     assert observed == [(1.0, posix_env), (None, windows_env)]
+
+
+def test_unresponsive_windows_server_gets_one_probe_and_recovery_guidance(
+    monkeypatch, tmp_path,
+):
+    from railmux import tmux_server
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("RAILMUX_WINDOWS_RUNTIME", "msys2")
+    monkeypatch.setattr("railmux.diagnostics.shutil.which", lambda *a, **kw: "tool")
+    monkeypatch.setattr("railmux.diagnostics.subprocess.run", MagicMock(
+        return_value=SimpleNamespace(stdout="tool 1.0", stderr="", returncode=0),
+    ))
+    monkeypatch.setattr("railmux.windows_ui_transition.tmux_ctl.tmux_version", lambda: (3, 7))
+    monkeypatch.setattr(
+        "railmux.diagnostics._legacy_tmux_diagnostic",
+        lambda: TmuxServerDiagnostic("not_running"),
+    )
+    discover = MagicMock(side_effect=tmux_server.TmuxServerUnresponsive("timeout"))
+    monkeypatch.setattr(tmux_server, "discover_target", discover)
+    snapshot = collect_doctor_snapshot(claude_home=tmp_path)
+    discover.assert_called_once()
+    assert "railmux runtime status --verify" in render_doctor_text(snapshot)
+    discover.side_effect = None
+    discover.return_value = None
+    snapshot = collect_doctor_snapshot(claude_home=tmp_path)
+    assert "Windows tmux timed out" not in render_doctor_text(snapshot)
 
 
 def test_doctor_report_is_useful_and_redacts_user_values(

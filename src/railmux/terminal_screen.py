@@ -434,6 +434,11 @@ def _build_extended_pyte(pyte: object) -> object:
     class ExtendedDiffScreen(_ExtendedScreenMixin, pyte.DiffScreen):
         _character_width = staticmethod(pyte.screens.wcwidth)
 
+        def reset(self) -> None:
+            super().reset()
+            self._rendered_rows: dict[int, tuple[object, dict, bytes]] = {}
+            self._rendered_size = (self.columns, self.lines)
+
     class ExtendedByteStream(pyte.ByteStream):
         csi = dict(pyte.ByteStream.csi)
         csi.update({"S": "scroll_up", "T": "scroll_down", "b": "repeat_character"})
@@ -549,11 +554,23 @@ def render_rows(screen: object) -> tuple[bytes, ...]:
     """
     rendered_rows: list[bytes] = []
     character_width = getattr(screen, "_character_width", lambda _value: 1)
+    # Keep one sample per live row. pyte cells are immutable, but the sparse
+    # row and its default can change independently. Comparing both also catches
+    # cross-line combining marks that pyte does not mark dirty on the prior row.
+    cache = getattr(screen, "_rendered_rows", None)
+    if cache is not None and screen._rendered_size != (screen.columns, screen.lines):
+        cache.clear()
+        screen._rendered_size = (screen.columns, screen.lines)
     for row_index in range(screen.lines):
+        row = screen.buffer[row_index]
+        if cache is not None:
+            prior = cache.get(row_index)
+            if prior is not None and prior[0] == row.default and prior[1] == row:
+                rendered_rows.append(prior[2])
+                continue
         rendered = [b"\033[0m"]
         previous_style: tuple[object, ...] | None = None
         previous_hyperlink: str | None = None
-        row = screen.buffer[row_index]
         rendered_columns = _last_rendered_column(row, screen.columns)
         continuation_cells = 0
         continuation_data = ""
@@ -586,6 +603,9 @@ def render_rows(screen: object) -> tuple[bytes, ...]:
             if style != previous_style:
                 rendered.append(_style(char))
                 previous_style = style
+            if len(char.data) == 1 and " " <= char.data < "\x7f":
+                rendered.append(char.data.encode("ascii"))
+                continue
             safe_data = "".join(
                 value
                 if value >= " "
@@ -608,7 +628,10 @@ def render_rows(screen: object) -> tuple[bytes, ...]:
         if previous_hyperlink is not None:
             rendered.append(b"\033]8;;\033\\")
         rendered.append(b"\033[0m")
-        rendered_rows.append(b"".join(rendered))
+        serialized = b"".join(rendered)
+        if cache is not None:
+            cache[row_index] = (row.default, row.copy(), serialized)
+        rendered_rows.append(serialized)
     return tuple(rendered_rows)
 
 

@@ -178,13 +178,20 @@ def _run_tmux_client_with_watchdog(
         )
         next_session_probe = watchdog.next_probe - watchdog.interval
         probe_thread: threading.Thread | None = None
-        probe_result: list[tmux_server.TmuxServerTarget | None] = []
+        probe_result: list[tuple[tmux_server.TmuxServerTarget | None, str | None]] = []
 
         def discover() -> tmux_server.TmuxServerTarget | None:
             try:
                 return tmux_server.discover_target(timeout=1.0)
             except tmux_server.TmuxServerError:
                 return None
+
+        def run_probe(target: tmux_server.TmuxServerTarget | None, pid: int | None) -> None:
+            current = discover()
+            session = None
+            if pid is not None and current is not None and target in (None, current):
+                session = tmux_server.target_session_id(current, "railmux", client_pid=pid)
+            probe_result.append((current, session))
 
         while process.poll() is None:
             pump = getattr(process, "pump", None)
@@ -216,24 +223,25 @@ def _run_tmux_client_with_watchdog(
                 pump(0.25)
             now = time.monotonic()
             if (
-                expected_target is not None
+                not asynchronous_probe
+                and expected_target is not None
                 and expected_session_id is None
                 and now >= next_session_probe
             ):
                 expected_session_id = tmux_server.target_session_id(
                     expected_target, "railmux", timeout=0.25)
                 next_session_probe = now + 1.0
-            if not watchdog.due(now):
-                continue
             if asynchronous_probe:
+                # On a cold start new-session -A creates the server after the
+                # proxy starts. Bind only to the PTY child we actually own.
                 if probe_thread is None:
+                    binding = expected_session_id is None and now >= next_session_probe
+                    if not binding and not watchdog.due(now):
+                        continue
                     probe_result.clear()
-
-                    def run_probe() -> None:
-                        probe_result.append(discover())
-
                     probe_thread = threading.Thread(
                         target=run_probe,
+                        args=(expected_target, local_proxy.pid if binding else None),
                         name="railmux-tmux-health",
                         daemon=True,
                     )
@@ -241,15 +249,24 @@ def _run_tmux_client_with_watchdog(
                     continue
                 if probe_thread.is_alive():
                     continue
-                current_target = probe_result[0] if probe_result else None
+                current_target, session = probe_result[0] if probe_result else (None, None)
                 probe_thread = None
-            else:
-                current_target = discover()
-            if expected_target is None and current_target is not None:
-                expected_target = current_target
-                expected_session_id = tmux_server.target_session_id(
-                    expected_target, "railmux", timeout=0.25)
+                if session is not None:
+                    expected_target = current_target
+                    expected_session_id = session
+                    local_proxy.bind_session(session)
                 next_session_probe = now + 1.0
+                if not watchdog.due(now):
+                    continue
+            else:
+                if not watchdog.due(now):
+                    continue
+                current_target = discover()
+                if expected_target is None and current_target is not None:
+                    expected_target = current_target
+                    expected_session_id = tmux_server.target_session_id(
+                        expected_target, "railmux", timeout=0.25)
+                    next_session_probe = now + 1.0
             healthy = (
                 expected_target is not None
                 and current_target == expected_target

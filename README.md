@@ -112,6 +112,13 @@ Codex and Claude Code remain native Windows programs and keep using the same
 PowerShell launches. Advanced inspection, repair, and removal procedures live
 in the [Windows runtime guide](https://github.com/Rightglow/Railmux/blob/main/docs/WINDOWS_RUNTIME.md).
 
+If PowerShell reports `Dedicated Railmux tmux: unresponsive` after a long
+break, check `railmux --version` and update older Windows previews first.
+Run `railmux runtime status --verify` and `railmux doctor`, then retry
+`railmux`. A timeout alone cannot tell you whether a workspace is still
+running. Leave sockets and provider lock files in place. If you see a
+migration warning, exit the older workspace normally after saving your work.
+
 If installation succeeds but your shell says `railmux: command not found`,
 the Python user scripts directory is not on `PATH`—this is especially common
 with user-level Python installs on macOS. Add it for the current shell, then

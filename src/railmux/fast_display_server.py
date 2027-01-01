@@ -51,6 +51,7 @@ from railmux import (
     tmux_ctl,
     tmux_health,
     tmux_server,
+    windows_tmux_lifecycle,
 )
 from railmux import transcript as transcript_renderer
 from railmux.codex_transcript import render_codex_native
@@ -501,7 +502,7 @@ def _try_session_id(session: str) -> str | None:
             ),
             stderr=subprocess.DEVNULL,
             text=True,
-            timeout=2.0,
+            timeout=2.0 if session.startswith("$") else tmux_server.startup_timeout(),
         ).strip()
     except (
         OSError,
@@ -595,7 +596,7 @@ def _ensure_railmux_session(session: str, timeout: float = 15.0) -> str:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             check=False,
-            timeout=2.0,
+            timeout=tmux_server.startup_timeout(),
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise DisplayServerError("could not start the Railmux tmux session") from exc
@@ -3563,8 +3564,17 @@ def serve(
         ) from exc
     pyte = _extended_pyte(pyte)
 
+    # Only an ordinary default launch may recover an endpoint. Keep preflight,
+    # reconnect and replacement requests free of startup cleanup.
+    if session == "railmux" and not (replace_existing_client or existing_session_only):
+        windows_tmux_lifecycle.recover_abandoned_socket()
     try:
-        existing_target = tmux_server.discover_target(timeout=2.0)
+        existing_target = tmux_server.discover_target()
+    except tmux_server.TmuxServerUnresponsive as exc:
+        raise DisplayServerError(
+            "the Railmux tmux server is not responding. Run 'railmux doctor' "
+            "on the remote host"
+        ) from exc
     except tmux_server.TmuxServerError as exc:
         raise DisplayServerError(
             "the selected tmux cannot inspect the existing Railmux server; "
